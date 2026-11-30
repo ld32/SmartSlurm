@@ -24,8 +24,6 @@ The harness resolves the enclosing SmartSlurm checkout automatically, so no path
 setup is needed when it runs from `development_sandbox/`.
 
 development_sandbox lives **in-tree** and is developed here, versioned with the engine.
-(It was formerly the standalone repo `ntc-agnt/slurmless_smartSlurm_testing`, now
-**archived** — do not develop or read from there.)
 See [`development_sandbox/README.md`](../development_sandbox/README.md) for the full workflow: adding
 a test fixture, injecting OOM/timeout/failure, and converting a pipeline to
 `runAsPipeline` and validating it off-cluster.

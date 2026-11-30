@@ -64,7 +64,7 @@ into `$SL` first:
 
 - plugin install → `$SL = ${CLAUDE_PLUGIN_ROOT}` (substituted to the plugin's
   absolute path in the skill body).
-- standalone repo → `$SL` = the repo root.
+- in-tree checkout → `$SL` = the `development_sandbox/` directory.
 
 Every harness/tool call is `"$SL/bootstrap.sh"`, `"$SL/test/lib/harness.sh"`,
 `"$SL/skills/migration-assistant/tools/<tool>.sh"`. (`${CLAUDE_PLUGIN_ROOT}` is
@@ -132,12 +132,12 @@ artifact (e.g. an OpenAI function-schema JSON), generate it from the core in CI;
 never hand-maintain it. A one-way distribution branch (plugin-only files) is fine if
 produced from `main` by CI (`git archive`/subtree), never hand-edited.
 
-## Looking ahead: vendoring into SmartSlurm
+## Distribution: the plugin from the in-tree subdir
 
-When development_sandbox moves to `SmartSlurm/development_sandbox/` and this standalone repo is retired
-(per `CLAUDE.md`), the **runtime design is already forward-compatible** — the `$SL`
-indirection and `bootstrap.sh`'s resolver chain were chosen for exactly this. No
-`SKILL.md` change is needed. The open decisions are about *distribution*:
+development_sandbox lives at `SmartSlurm/development_sandbox/`, and the runtime design is
+forward-compatible with being published from there — the `$SL` indirection and
+`bootstrap.sh`'s resolver chain were chosen for exactly this, so no `SKILL.md` change
+is needed. The open decisions are about *distribution*:
 
 - **Plugin root = the vendored `SmartSlurm/development_sandbox/` subdir, not `SmartSlurm/`
   root.** Two reasons: (a) a plugin that contains a root `bin/` is reportedly **not
@@ -146,8 +146,8 @@ indirection and `bootstrap.sh`'s resolver chain were chosen for exactly this. No
   `.claude-plugin/` inside `development_sandbox/`.
 - **Distribute via a `git-subdir` marketplace source** (`url: ntc-agnt/SmartSlurm`,
   `path: development_sandbox`) so install carves out just the `development_sandbox/` subtree as the
-  plugin. The standalone repo retires as the *dev* source; the *published* plugin is
-  built from the subdir — same "generate, don't fork" rule as above.
+  plugin. The *published* plugin is built from the subdir — same "generate, don't
+  fork" rule as above.
 - **SmartSlurm becomes "the parent," resolved at runtime.** Used in-place inside a
   SmartSlurm checkout, `bootstrap.sh`'s "walk up for `bin/runAsPipeline`" resolves the
   enclosing SmartSlurm (the vendored case is already tested). From a cache install

@@ -75,5 +75,4 @@ MOCK_FAIL_MODE=oom|timeout|nonzero  MOCK_FAIL_JOB=<jobName-substring>  ./test/ru
   `SS_NO_SH_REPOINT=1` (these also skip per-worker setup; `ss_parallel_run` sets them
   for its workers).
 - Source of truth is **`SmartSlurm/development_sandbox/` (in-tree)** — develop there directly,
-  versioned with the engine. The former standalone repo is archived; there is no
-  re-snapshot step.
+  versioned with the engine.

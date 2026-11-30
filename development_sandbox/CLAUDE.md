@@ -37,10 +37,8 @@ to trip you up.
   adversary skill's third bug class.
 - **Source of truth: `SmartSlurm/development_sandbox/` (in-tree).** development_sandbox now lives in
   SmartSlurm as a plain subdirectory and is developed there directly, versioned with
-  the engine — one commit, so the harness can't drift from the tools it tests. The
-  former standalone repo (`slurmless_smartSlurm_testing`) is **archived**, and the old
-  "develop standalone, then re-snapshot into SmartSlurm" workflow is **retired** — do
-  not re-snapshot.
+  the engine — one commit, so the harness can't drift from the tools it tests.
+  Develop it here, in-tree.
 
 ## Working with the SmartSlurm upstream (ld32 directives)
 

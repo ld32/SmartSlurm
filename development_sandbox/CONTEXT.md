@@ -38,13 +38,11 @@ SmartSlurm/                      # github.com/ld32/smartSlurm  (upstream origin)
 
 - **Upstream project (origin):** `github.com/ld32/smartSlurm`. The `ux-update`
   branch has been merged into `master` and deleted; **`master` is the target.**
-- **development_sandbox source of truth:** the standalone development_sandbox repository (for now).
-  The copy under `SmartSlurm/development_sandbox/` is a **plain-subdirectory snapshot** of it
-  — ordinary files committed directly, **not** a `git subtree` (no submodule step,
-  no subtree merge/squash commits). Until the jobRecords-v2 migration lands,
-  develop here and re-snapshot into SmartSlurm; once it lands, development moves
-  into `SmartSlurm/development_sandbox/` directly and this standalone repo is archived.
-- **Why vendoring tames drift:** once development_sandbox is a subdirectory of SmartSlurm,
+- **development_sandbox source of truth:** `SmartSlurm/development_sandbox/` (in-tree).
+  It is a **plain subdirectory** — ordinary files committed directly alongside the
+  engine, **not** a `git subtree` (no submodule step, no subtree merge/squash
+  commits). Develop it here directly, in the same commits as the tools it tests.
+- **Why vendoring tames drift:** because development_sandbox is a subdirectory of SmartSlurm,
   the harness and the tools it tests live in the **same commit**, so they cannot
   drift apart independently. Run the harness before pushing a tool change
   (`./development_sandbox/bootstrap.sh`, then the relevant blocks); `test/version.txt`
@@ -82,9 +80,9 @@ Exit status is non-zero if any assertion fails (CI-friendly). Each block prints
 > single block is typically well under ~4 minutes. The gnuplot curve-fit blocks
 > (`scaling_*`, `noise_fit`, `contaminate_*`) need `gnuplot` and are slower.
 
-### Running against an external SmartSlurm checkout (standalone mode)
+### Running against an external SmartSlurm checkout
 
-If you run the standalone development_sandbox repo against a SmartSlurm clone that is *not*
+If you run development_sandbox against a SmartSlurm clone that is *not*
 its parent directory, point it at the checkout explicitly:
 
 ```bash

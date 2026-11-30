@@ -42,7 +42,7 @@ cd SmartSlurm
 ./development_sandbox/test/run_tests.sh clean_2step     # run the baseline block (must pass)
 ```
 
-To run the standalone repo against a SmartSlurm checkout elsewhere:
+To run the harness against a SmartSlurm checkout elsewhere:
 
 ```bash
 export SMARTSLURM_ROOT=/path/to/SmartSlurm

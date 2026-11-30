@@ -20,8 +20,7 @@ failure attribution behaves as on a cluster.
 
 It lives in SmartSlurm at `SmartSlurm/development_sandbox/` as a plain subdirectory and is
 **the source of truth** — develop there directly, versioned with the engine (one
-commit, so the harness can't drift from the tools it tests). The former standalone
-repo is archived; the re-snapshot workflow is retired.
+commit, so the harness can't drift from the tools it tests).
 
 ## Session startup (do this first)
 
@@ -207,4 +206,4 @@ to keep in sync between them.
   the changed mechanism is. (The `#@end` rework shipped with two stale blocks,
   `end_block` and `rap_shapes`, because they were never re-run.)
 - Develop development_sandbox **in-tree at `SmartSlurm/development_sandbox/`** — that is the source of
-  truth. The standalone repo is archived; there is no re-snapshot step.
+  truth.
