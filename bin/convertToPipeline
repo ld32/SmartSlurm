@@ -2,9 +2,9 @@
 # ---------------------------------------------------------------------------
 # convertToPipeline -- turn a hand-written Slurm submit script (sbatch calls
 # chained with --dependency=afterok:$jid) into a runAsPipeline script, and check
-# the result off-cluster in the slurmless sandbox before you run it for real.
+# the result off-cluster in the development_sandbox before you run it for real.
 #
-# It drives the Migration Assistant tools in slurmless/skills/migration-assistant:
+# It drives the Migration Assistant tools in development_sandbox/skills/migration-assistant:
 #   1. record the job graph: your submit script runs against a fake sbatch that
 #      records each job and its dependencies but runs nothing (extract_dag.sh)
 #   2. ask AI (bin/aiHelper.sh -> ai_call) to group those jobs into pipeline steps
@@ -21,7 +21,7 @@ set -o pipefail
 ME=${0##*/}
 BIN="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$BIN")"
-SL="$ROOT/slurmless"
+SL="$ROOT/development_sandbox"
 TOOLS="$SL/skills/migration-assistant/tools"
 
 usage() {
@@ -75,7 +75,7 @@ done
 [[ "$SBATCH_DEF" == sbatch* ]] || SBATCH_DEF="sbatch $SBATCH_DEF"
 [ -n "$PLAN" ] && { [ -f "$PLAN" ] || { echo "$ME: no such plan: $PLAN" >&2; exit 1; }; PLAN="$(cd "$(dirname "$PLAN")" && pwd)/$(basename "$PLAN")"; }
 for t in extract_dag.sh emit_rap.sh compare_outputs.sh; do
-    [ -f "$TOOLS/$t" ] || { echo "$ME: missing $TOOLS/$t (is slurmless/ in this checkout?)" >&2; exit 1; }
+    [ -f "$TOOLS/$t" ] || { echo "$ME: missing $TOOLS/$t (is development_sandbox/ in this checkout?)" >&2; exit 1; }
 done
 
 SRCDIR="$(cd "$(dirname "$SUBMIT")" && pwd)"
@@ -100,7 +100,7 @@ trap cleanup EXIT
 export SS_SCRATCH="$WORK/scratch" SS_NO_INSTALL=1 SMARTSLURM_ROOT="$ROOT"
 mkdir -p "$SS_SCRATCH"
 # shellcheck disable=SC1091
-. "$SL/test/lib/harness.sh" && ss_activate >/dev/null 2>&1 || { echo "$ME: could not start the slurmless sandbox" >&2; KEEP=1; exit 1; }
+. "$SL/test/lib/harness.sh" && ss_activate >/dev/null 2>&1 || { echo "$ME: could not start the development_sandbox" >&2; KEEP=1; exit 1; }
 set +e   # the harness may turn on errexit; this script checks results itself
 [ -n "$_aiEnv" ] && smartSlurmAiEnabled="$_aiEnv"   # the sandbox re-reads config.txt
 # Writing a whole plan takes longer than ssbatch's quick AI questions.

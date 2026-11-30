@@ -109,7 +109,7 @@ Each directory has its own README with the exact commands and expected output.
 
 ## convertToPipeline
 
-Converts a hand-written Slurm submit script (`sbatch` calls chained with `--dependency=afterok:$jid`) into a `runAsPipeline` script, and checks it off-cluster in the [slurmless](testing-off-cluster.md) sandbox before you run it for real.
+Converts a hand-written Slurm submit script (`sbatch` calls chained with `--dependency=afterok:$jid`) into a `runAsPipeline` script, and checks it off-cluster in the [development_sandbox](testing-off-cluster.md) sandbox before you run it for real.
 
 ```bash
 convertToPipeline submit.sh [-o OUT.sh] [--sbatch "sbatch -p short -t 2:0:0"] [--compare "result/*.txt"] [-- SUBMIT_ARGS]
@@ -121,7 +121,7 @@ convertToPipeline submit.sh [-o OUT.sh] [--sbatch "sbatch -p short -t 2:0:0"] [-
 4. With `--compare "FILES"`, it also **runs** both the original and the new pipeline in the sandbox on a copy of your folder and compares those output files. This runs your real commands locally, so use it only with small test data.
 5. Shows the result and asks before writing it (default `SUBMIT.rap.sh`; `--yes` skips the question). Your folder is not changed until then.
 
-**No AI access?** It writes `SUBMIT.plan.txt`: the recorded jobs plus a plan to edit by hand (format: `slurmless/skills/migration-assistant/references/plan-format.md`). Then run `convertToPipeline submit.sh --plan submit.plan.txt`; steps 3–5 work the same.
+**No AI access?** It writes `SUBMIT.plan.txt`: the recorded jobs plus a plan to edit by hand (format: `development_sandbox/skills/migration-assistant/references/plan-format.md`). Then run `convertToPipeline submit.sh --plan submit.plan.txt`; steps 3–5 work the same.
 
 ## ssbatch
 
