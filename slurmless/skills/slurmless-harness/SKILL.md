@@ -1,6 +1,7 @@
 ---
 name: slurmless-harness
 description: Run or develop with the slurmless Slurm-free SmartSlurm test harness. Use when testing or developing SmartSlurm (runAsPipeline, ssbatch, cleanUp.sh, checkRun, checkRunGrid, diagnose.sh, resource estimation) without a Slurm scheduler, running the mock-Slurm test suite, adding a test fixture, reproducing an OOM/timeout/failure, or converting a pipeline to runAsPipeline and testing it off-cluster.
+compatibility: Needs bash with /bin/sh = bash (the harness repoints it in a disposable sandbox); a SmartSlurm checkout (SMARTSLURM_ROOT, auto-resolved in-tree); gnuplot for the curve-fit blocks; python3 for the interactive-monitor UI suite. Scratch only.
 ---
 
 # slurmless harness

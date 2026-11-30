@@ -1,6 +1,7 @@
 ---
 name: migration-assistant
 description: Convert a non-SmartSlurm pipeline to the runAsPipeline (rAP) framework, collaboratively and validated in the slurmless sandbox. Use when a user has a hand-rolled SLURM workflow (sbatch + --dependency) to port to SmartSlurm/rAP, or a pile of loose processing scripts to turn into a pipeline, and wants it tested off-cluster before running for real. Builds on the slurmless user-workflow harness (ss_wf_activate / ss_wf_drain).
+compatibility: Needs bash with /bin/sh = bash; a SmartSlurm checkout (SMARTSLURM_ROOT, auto-resolved in-tree at SmartSlurm/slurmless/); and the user's real step tools via a conda env / container / module list (or harness stubs). Scratch only.
 ---
 
 # Migration Assistant
@@ -89,22 +90,29 @@ Never return a port you have only reasoned about. Before handback:
 Hand back only once this gate is green, and report exactly what you ran and the
 result (the differential verdict, the sanity checks, and any flagged issues).
 
+**No shell to run the gate? (a chat-only agent.)** Then you can draft and review the
+port but **cannot validate** it — say so plainly, mark the port **unvalidated**, and
+hand it to a shell-capable agent or human to run the gate before any cluster run.
+Never present an unrun port as tested.
+
 ## Where the harness lives — set `$SL` first
 
 Every command below runs the slurmless harness by path, so first resolve its root
-into `$SL` (it is **not** the user's CWD — their CWD is their own pipeline):
+into `$SL` (it is **not** the user's CWD — their CWD is their own pipeline). `$SL` is
+the **slurmless directory** — the one that holds `bootstrap.sh`, `test/`, and
+`skills/`; in a SmartSlurm checkout that is `SmartSlurm/slurmless/`. Set it to that
+absolute path:
 
-- **Installed as the `slurmless` plugin:** the harness root is `${CLAUDE_PLUGIN_ROOT}`
-  (this expands to the plugin's absolute path). Run `export SL="${CLAUDE_PLUGIN_ROOT}"`.
-- **Working in the SmartSlurm checkout:** the harness lives in-tree at
-  `SmartSlurm/slurmless/` — set `$SL` to it (`export SL="$(pwd)"` from that dir, or its
-  absolute path). *Any agent reading this file as plain Markdown (not via the Claude
-  plugin) is in this case — `${CLAUDE_PLUGIN_ROOT}` does not apply to you.*
+```bash
+export SL=/path/to/SmartSlurm/slurmless      # the dir with bootstrap.sh, test/, skills/
+```
 
-The SmartSlurm checkout under test is auto-resolved by `bootstrap.sh` (in-tree
-parent → sibling `../SmartSlurm` → clone upstream). To pin one, set
-`export SMARTSLURM_ROOT=<path>` — when installed as a plugin and the user set the
-**SmartSlurm checkout** config, use `${user_config.smartslurm_path}` for it.
+> *Claude-plugin users only:* `$SL` is `${CLAUDE_PLUGIN_ROOT}` (set only under the
+> Claude plugin — ignore it otherwise): `export SL="${CLAUDE_PLUGIN_ROOT}"`.
+
+The SmartSlurm checkout under test is auto-resolved by `bootstrap.sh` (in-tree parent
+→ sibling `../SmartSlurm` → clone upstream). To pin one, set `export SMARTSLURM_ROOT=<path>`.
+*(Claude-plugin users who set the **SmartSlurm checkout** config: `${user_config.smartslurm_path}`.)*
 
 ## First move, always
 
@@ -150,10 +158,19 @@ list through with the user at checkpoint 1 before emitting.
 rAP step syntax (full cheat-sheet in `references/rap-markers.md`):
 
 ```
-#@<stepNum>,<dependsOnStep>,<stepName>,,<inputsVar>,<sbatch options>
-<the step's command(s), verbatim from the original>
+#@<stepNum>,<dependsOnStep>,<stepName>,,<inputsVar>,<sbatch command>
+# e.g. — copy this exact shape (last field is a full `sbatch …` string; 0 = a root step):
+#@1,0,align,,,sbatch -p short -c 2 --mem 8G -t 2:0:0
+sh ./align.sh                 # body: the command(s) verbatim, or a `sh ./<script>.sh` call
 #@end
 ```
+Two marker fields trip conversions up — get them exact:
+- **`<dependsOnStep>`**: the step number this one waits for, or **`0`** for a root step
+  with no dependency — never leave it empty.
+- **`<sbatch command>`** (last field): the **literal `sbatch …` string** — it begins
+  with the word `sbatch` (as in the example above), not the bare flags alone.
+  `<inputsVar>` (the field just before it) is optional; leave it empty if unused.
+
 `for` loops around a block drive per-sample / per-chunk fan-out; the
 `<dependsOnStep>` field encodes the edge.
 
@@ -179,12 +196,29 @@ mode, an optional output — become `if` blocks *around* the `#@` blocks (the st
 emitted or not), and a downstream `<dependsOnStep>` list naturally drops the steps
 that were not submitted. Do not branch *inside* a step; keep each step body faithful.
 
-**Complex step bodies go in a helper script, not inline.** A `#@ … #@end` body is
-expanded through an unquoted here-doc, so bodies with `awk '$4==…'`, `$(...)`, or
-heavy quoting are fragile and need hand-escaping. Instead put the step's commands in
-a small helper script (e.g. `steps.sh <stepname> <args>`) and make the `#@` body a
-one-line call to it — the body stays trivially quotable and the commands stay
-verbatim from the original.
+**Write the step body as natural, readable bash — it round-trips verbatim.** A
+`#@ … #@end` block takes an ordinary multi-line bash chunk exactly as the user wrote it:
+several statements, comments, loops, pipes, nested quotes, backslash line-continuations,
+even an embedded here-doc. `#@end` emits the body byte-for-byte into the per-job script,
+so a body you write fresh needs no escaping or reformatting — just keep the payload
+faithful. Putting a step's commands in a helper script and calling `bash <script>.sh`
+is a fine style choice (and the obvious move when the input is already a set of step
+scripts), but it is **not** required for correctness. When a step needs a change you
+flagged and the user approved, edit it in the helper script or inline — either is fine.
+
+**One exception — a body LIFTED from a legacy `--wrap="…"` command must be de-escaped.**
+Because `#@end` is verbatim, escaping that was there only to survive the old
+double-quoted `--wrap` path travels into the new body and reaches the tool literally,
+breaking it **silently** (exit 0, empty/wrong output). The classic case is a field-ref
+guard: `awk '{ s+=\$1 }'` — correct under `--wrap`, but under verbatim `#@end` `awk`
+dies on the stray `\` and the sum is never written. When you move such a one-liner into
+a step, drop the now-wrong escaping (`\$`→`$`, `` \` ``→`` ` ``, `\"`→`"`). Mark that STEP
+`wrap=yes` in the plan and `emit_rap.sh` does it for you — applying bash's double-quote
+unescaping and printing a note naming the step so you can review it. **Do not** set
+`wrap=yes` (or hand-de-escape) a body you authored fresh that *wants* a literal `\$`
+(e.g. `echo "price \$5"`); the default verbatim emit is correct there. If unsure whether
+a lifted body carries `--wrap`-era escaping, grep it for `\$`/`` \` ``/`\"` and decide
+per occurrence.
 
 Verify the emitted driver's structure before running it:
 `bash "$SL/skills/migration-assistant/tools/parse_rap_dag.sh" pipeline.sh` prints the
