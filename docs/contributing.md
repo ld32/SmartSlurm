@@ -3,7 +3,7 @@
 # Contributing
 
 - **Test off-cluster first.** Develop and validate changes with the
-  [slurmless](testing-off-cluster.md#testing-off-cluster-slurmless) harness
+  [development_sandbox](testing-off-cluster.md#testing-off-cluster-development_sandbox) harness
   (`./bootstrap.sh`, then `./test/run_tests.sh <block>`) before running them on a
   real cluster.
 - **Smoke-test with the examples.** The pipelines under `example-scripts/` double

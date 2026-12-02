@@ -6,8 +6,8 @@ step uses only common shell tools (`tr`, `sed`, `awk`, `sort`, `wc`, `cut`, `pri
 asks for trivial resources, and produces output a human can verify by eye.
 
 > **These are demos, meant to be run, read, and copied — not the test suite.** The
-> automated regression fixtures that exercise rAP live separately, in the slurmless
-> harness (`slurmless/test/fixtures/`), and are locked infrastructure. Don't repurpose
+> automated regression fixtures that exercise rAP live separately, in the development_sandbox
+> harness (`development_sandbox/test/fixtures/`), and are locked infrastructure. Don't repurpose
 > a demo as a fixture or vice-versa.
 
 ## How to run any of them
@@ -47,7 +47,7 @@ Prefer **`#@end`** blocks for new pipelines: the body is written to a per-job sc
 verbatim, so `awk`, quotes, multi-line bodies, and command substitution all survive. The
 legacy blank-line style flattens each block into a single `--wrap` string, which mangles
 quoted whitespace and multi-line bodies — so these demos use `#@end` only. The legacy
-style still works and stays regression-tested in the slurmless harness (`end_block`,
+style still works and stays regression-tested in the development_sandbox harness (`end_block`,
 `clean_2step`); it is just not shipped here as a demo.
 
 ## Conventions these examples follow (and why)

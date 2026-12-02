@@ -74,7 +74,7 @@ Full guides live in [`docs/`](docs/):
 
 **Going further**
 - [Using ssbatch with other pipeline managers](docs/pipeline-managers.md) — Snakemake, Nextflow, Cromwell.
-- [Testing off-cluster (slurmless)](docs/testing-off-cluster.md) — the Slurm-free sandbox, vendored at `slurmless/`.
+- [Testing off-cluster (development_sandbox)](docs/testing-off-cluster.md) — the Slurm-free sandbox, vendored at `development_sandbox/`.
 - [FAQ & troubleshooting](docs/faq.md) — common `ssbatch` and `runAsPipeline` questions.
 - [Upgrading](docs/upgrading.md) · [Contributing](docs/contributing.md)
 
