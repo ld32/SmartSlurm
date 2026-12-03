@@ -34,7 +34,7 @@ setup_rc_block activate_path activate_prompt deactivate_surgical conda_coexist \
 uninstall_precise unexport_deprecated \
 firstpass_fullpath extrapolate_linear extrapolate_superlinear extrapolate_lowdata \
 resubmit_convergence manual_resubmit_sequence \
-efficiency_file checkrun_efficiency email_consolidation email_modes fitqc migrate_v1 jr_drift_guard cross_pipeline legacy_pooling"
+efficiency_file checkrun_efficiency email_consolidation email_modes mode_run lint_no_mutate fitqc migrate_v1 jr_drift_guard cross_pipeline legacy_pooling"
 
 # Named groups: a convenience alias that expands to a block list, so related
 # blocks that do NOT share a common name substring can be run in one go (e.g.
@@ -130,6 +130,8 @@ ss_purpose() {
     efficiency_file)    echo "cleanUp writes one unconditional per-job row to a per-run efficiency.tsv (flag, sample, status, alloc/used mem+time) for checkRun to read";;
     checkrun_efficiency) echo "checkRunGrid --efficiency drill-down views (overview/sample/step): Overall + per-sample bars, per-step and per-sample breakdowns, eff/used/alloc columns, time/mem toggles, color";;
     email_modes)        echo "runAsPipeline --email MODE: allJobs/successJobOnly/failedJobOnly send per-job mail (with plots) for the right jobs, requeueOnly mails only on auto-resubmit, noEmail sends nothing, bad modes are rejected";;
+    mode_run)           echo "runAsPipeline run/dry-run surface: --dry-run is the canonical toggle (run is the default); --mode run|dryrun still works but is DEPRECATED (prints a steering note; 'run' normalizes to the default real run instead of a reasonless usage()); a bogus mode is rejected (regression guard for the named-flag CLI)";;
+    lint_no_mutate)     echo "a --lint must leave the jobRecord store byte-unchanged in EVERY ordering vs --mode/--dry-run (adversary finding: --lint --mode run desynced LINT_MODE from RUN_MODE and silently migrated a v1 store behind a read-only lint); guard runs 6 orderings against a real v1 store";;
     email_consolidation) echo "cleanUp sends consolidated TEXT-ONLY mail (no pngs): per-sample break/complete alerts + one per-run efficiency email; no per-job spam, no hard-coded dev recipient";;
     migrate_v1)         echo "jobRecords v1->v2 auto-migration: headerless/20-col/21-col legacy, MIXED, both HYBRID orderings (v1 appended under a v2 header) and headerless-v2 stores migrate with zero loss + backup, survive the real cleanUp prune (no self-destruct), jobRecordsRepair diverts only junk; plus a property/fuzz + concurrency harness over randomized shapes (the ld32 data-loss regression)";;
     jr_drift_guard)     echo "Schema-drift guard: no SmartSlurm tool (outside the jobRecordSchema.sh API + jobRecordsRepair) writes a jobRecord header literal, redirects to a store, or reads it by raw column number -- so the 18-vs-21-col drift and raw-append hybrid cannot reappear";;
@@ -374,7 +376,7 @@ DRV
   chmod +x "$repo/driver.sh"
   # Absolute --script path, so bashScriptPath = $repo. Dry run is enough: submit scope
   # still executes, and no node job is needed to probe the contract.
-  ss_run_pipeline "$repo/driver.sh" "sbatch -p short -c 1 --mem 100M -t 5:0" --dryrun >/dev/null 2>&1
+  ss_run_pipeline "$repo/driver.sh" "sbatch -p short -c 1 --mem 100M -t 5:0" --dry-run >/dev/null 2>&1
   bsp=$(cat bsp.txt 2>/dev/null); d0=$(cat dollar0.txt 2>/dev/null)
 
   # 1. bashScriptPath resolves to the pipeline script's OWN dir (the repo).
@@ -1049,7 +1051,7 @@ _want known_broken_swallowed_done && {
   ss_new_workspace "$WORK/known_broken"
   cp "$HERE"/fixtures/known_broken_swallowed_done/* .
   chmod +x ./*.sh 2>/dev/null || true
-  ss_run_pipeline "./pipeline.sh 5" "sbatch -p short -c 1 --mem 4G -t 50:0" --dryrun || true
+  ss_run_pipeline "./pipeline.sh 5" "sbatch -p short -c 1 --mem 4G -t 50:0" --dry-run || true
   driver=$(ls smartSlurmLog/slurmPipeLine.*.dryrun.sh 2>/dev/null | head -1)
   assert_file "$driver" "driver was emitted"
   # the outer `done` is swallowed into the step-2 --wrap; driver is invalid bash
@@ -1064,7 +1066,7 @@ _want loop_detection && {
   ss_new_workspace "$WORK/loop_detection"
   cp "$HERE"/fixtures/loop_detection/* .
   chmod +x ./*.sh 2>/dev/null || true
-  ss_run_pipeline "./pipeline.sh input" "sbatch -p short -c 1 --mem 100M -t 5:0" --dryrun || true
+  ss_run_pipeline "./pipeline.sh input" "sbatch -p short -c 1 --mem 100M -t 5:0" --dry-run || true
   driver=$(ls smartSlurmLog/slurmPipeLine.*.dryrun.sh 2>/dev/null | head -1)
   assert_file "$driver" "driver was emitted"
   # control: the step before any trap carries a clean flag
@@ -1562,8 +1564,8 @@ _want rerun_lifecycle && {
 
   # (2) dry run x2: mutates NO completed work, shows no menu, leaves no markers
   before=$(_lcstate)
-  ss_run_pipeline "./pipeline.sh 9" "$OPTS" --dryrun >dry1.log 2>&1
-  ss_run_pipeline "./pipeline.sh 9" "$OPTS" --dryrun >dry2.log 2>&1
+  ss_run_pipeline "./pipeline.sh 9" "$OPTS" --dry-run >dry1.log 2>&1
+  ss_run_pipeline "./pipeline.sh 9" "$OPTS" --dry-run >dry2.log 2>&1
   [ "$before" = "$(_lcstate)" ] && _pass "2: dry run does not touch .success (idempotent)" || _fail "2: dry run idempotent" "state changed"
   grep -qs 'What would you like to re-run' dry1.log dry2.log && _fail "2: dry run shows no menu" "menu present" || _pass "2: dry run shows no menu"
   [ "$(_nmk)" -eq 0 ] && _pass "2: dry run leaves no scope markers" || _fail "2: dry run leaves no markers" "$(_nmk) present"
@@ -1582,7 +1584,7 @@ _want rerun_lifecycle && {
   [ "$(stat -c '%Y' "$s3")" != "$a3" ] && _pass "4: downstream merge RERAN" || _fail "4: downstream merge RERAN" "merge not rerun"
 
   # (5) dry run again mid-cycle: still touches nothing
-  before=$(_lcstate); ss_run_pipeline "./pipeline.sh 9" "$OPTS" --dryrun >dry3.log 2>&1
+  before=$(_lcstate); ss_run_pipeline "./pipeline.sh 9" "$OPTS" --dry-run >dry3.log 2>&1
   [ "$before" = "$(_lcstate)" ] && _pass "5: mid-cycle dry run touches nothing" || _fail "5: mid-cycle dry run touches nothing" "state changed"
 
   # (6) re-run all: every step reruns
@@ -1623,7 +1625,7 @@ _want rerun_lifecycle && {
 
   # end state: every step .success, and a final dry run leaves zero stray markers
   assert_file "$s1" "end: trim complete"; assert_file "$s2" "end: count complete"; assert_file "$s3" "end: merge complete"
-  ss_run_pipeline "./pipeline.sh 9" "$OPTS" --dryrun >dryEnd.log 2>&1
+  ss_run_pipeline "./pipeline.sh 9" "$OPTS" --dry-run >dryEnd.log 2>&1
   [ "$(_nmk)" -eq 0 ] && _pass "end: no stray scope markers" || _fail "end: no stray scope markers" "$(_nmk) present"
 
   # (fanout) multi-job-per-step: a step-level scope decision must re-run ALL jobs of the
@@ -1708,7 +1710,7 @@ _want end_block && {
   # (3) closure validations (dryrun; must emit Error and not build a runnable driver)
   _m4bad() { ss_new_workspace "$WORK/m4_$1" >/dev/null 2>&1; printf '%s\n' "$2" > pipeline.sh
     printf '777\n' > numbers1.txt; chmod +x pipeline.sh
-    ss_run_pipeline "./pipeline.sh 777" "sbatch -p short -c 1 --mem 2G -t 50:0" --dryrun
+    ss_run_pipeline "./pipeline.sh 777" "sbatch -p short -c 1 --mem 2G -t 50:0" --dry-run
     if grep -qi 'Error:' "$LAST_RUN_LOG"; then _pass "validation: $1 rejected"; else _fail "validation: $1 rejected"; fi; }
   _m4bad orphan_end  $'#!/bin/sh\n#@1,0,a,,,sbatch -p short\necho hi\n#@end\n#@end'
   _m4bad nested_open $'#!/bin/sh\n#@1,0,a,,,sbatch -p short\necho hi\n#@2,0,b,,,sbatch -p short\necho bye\n#@end'
@@ -3284,6 +3286,86 @@ _want email_modes && {
 }
 
 # ===========================================================================
+# CLI back-compat + the run/dry-run surface. The named-flag CLI replaced the positional
+# form (`"script" noTmp run`) but kept ONLY `--mode dryrun`, so the natural migration
+# `--mode run` fell through to a REASONLESS usage()+exit 1 (a real regression: proseq
+# submissions broke). Fix: `--dry-run` is now the CANONICAL toggle (run is the default,
+# no flag); `--mode run|dryrun` is still accepted but DEPRECATED (prints a steering note),
+# with `run` normalized to the canonical empty RUN_MODE (downstream treats a non-empty
+# RUN_MODE as a dry run -> the .dryrun.sh driver name). Asserts: --mode run == default
+# real run (+note), --mode dryrun == dry run (+note), --dry-run == dry run (NO note,
+# canonical), and a bogus mode is still rejected.
+_want mode_run && {
+  _begin mode_run
+  _mk_pipe() { printf '%s\n' '#!/bin/sh' \
+    '#@1,0,hello,,,sbatch -p short -c 1 --mem 100M -t 5:0' \
+    'echo hi > out.hello.txt' '#@end' > pipeline.sh; chmod +x pipeline.sh; }
+  OPTS="sbatch -p short -c 1 --mem 100M -t 5:0"
+
+  # (1) --mode run: DEPRECATED but accepted; normalizes to the default real run (submits),
+  #     never a reasonless usage(), and prints the deprecation note.
+  ss_new_workspace "$WORK/mode_run"; _mk_pipe
+  SS_RAP_ARGS="--mode run" ss_run_pipeline "./pipeline.sh" "$OPTS"; rc=$?
+  assert_rc "$rc" 0                              "--mode run exits 0 (not usage)"
+  assert_lacks "$LAST_RUN_LOG" "Usage:"          "--mode run is accepted (no usage dump)"
+  assert_file "smartSlurmLog/1.0.hello.success"  "--mode run actually submitted + ran the step"
+  # it is a REAL run: the built driver is the non-dryrun file and carries no ssDryRun flag
+  drv=$(ls smartSlurmLog/slurmPipeLine.*.sh 2>/dev/null | grep -v dryrun | head -1)
+  assert_file "$drv"                             "--mode run built the run driver (not .dryrun.sh)"
+  assert_lacks "$drv" "ssDryRun=1"               "--mode run driver is not a dry run"
+  assert_contains "$LAST_RUN_LOG" "deprecated"   "--mode run prints a deprecation note"
+
+  # (2) --mode dryrun: DEPRECATED but accepted; dry-runs (.dryrun.sh, no submit) + note.
+  ss_new_workspace "$WORK/mode_run_dry"; _mk_pipe
+  SS_RAP_ARGS="--mode dryrun" ss_run_pipeline "./pipeline.sh" "$OPTS"
+  assert_contains "$LAST_RUN_LOG" "Dry run finished" "--mode dryrun still dry-runs"
+  assert_no_file "smartSlurmLog/1.0.hello.success"   "--mode dryrun did not submit"
+  ddrv=$(ls smartSlurmLog/slurmPipeLine.*.dryrun.sh 2>/dev/null | head -1)
+  assert_file "$ddrv"                                "--mode dryrun built the .dryrun.sh driver"
+  assert_contains "$LAST_RUN_LOG" "deprecated"       "--mode dryrun prints a deprecation note"
+
+  # (2b) --dry-run: the CANONICAL toggle -- same dry-run effect, and NO deprecation note.
+  ss_new_workspace "$WORK/mode_run_toggle"; _mk_pipe
+  SS_RAP_ARGS="--dry-run" ss_run_pipeline "./pipeline.sh" "$OPTS"; rc=$?
+  assert_rc "$rc" 0                                  "--dry-run toggle exits 0"
+  assert_contains "$LAST_RUN_LOG" "Dry run finished" "--dry-run toggle dry-runs"
+  assert_no_file "smartSlurmLog/1.0.hello.success"   "--dry-run toggle submitted nothing"
+  assert_file "$(ls smartSlurmLog/slurmPipeLine.*.dryrun.sh 2>/dev/null | head -1)" "--dry-run toggle built the .dryrun.sh driver"
+  assert_lacks "$LAST_RUN_LOG" "deprecated"          "--dry-run is canonical (no deprecation note)"
+
+  # (3) guard: a genuinely invalid mode is still rejected (no over-acceptance)
+  ss_new_workspace "$WORK/mode_run_bad"; _mk_pipe
+  SS_RAP_ARGS="--mode bogus" ss_run_pipeline "./pipeline.sh" "$OPTS"; rc=$?
+  assert_rc "$rc" 1                              "invalid --mode value still rejected"
+  assert_contains "$LAST_RUN_LOG" "Usage:"       "invalid --mode prints usage"
+  echo
+}
+
+# ===========================================================================
+# A --lint must NEVER mutate the jobRecord store, in ANY ordering vs --mode/--dry-run.
+# Adversary finding on the run/dry-run change: --lint sets LINT_MODE=yes AND
+# RUN_MODE=dryrun, but a later `--mode run` reset RUN_MODE to "" while LINT_MODE stayed
+# yes -- desyncing them. The up-front v1->v2 migration and the logDir backup gate ONLY on
+# RUN_MODE, so `--lint --mode run` silently migrated a v1 store (exit 0, "Lint: OK", nothing
+# submitted). Fix re-asserts RUN_MODE=dryrun whenever LINT_MODE=yes. The guard runs 6
+# orderings against a real v1 store and asserts the store md5 is byte-unchanged.
+_want lint_no_mutate && {
+  _begin lint_no_mutate
+  if [ ! -r "$SMARTSLURM_ROOT/bin/jobRecordSchema.sh" ]; then
+    _pass "(skip) jobRecordSchema.sh absent — no v1->v2 migration to guard on this base"
+  elif [ -x "$HERE/lint_no_mutate_guard.sh" ]; then
+    if SMARTSLURM_ROOT="$SMARTSLURM_ROOT" "$HERE/lint_no_mutate_guard.sh" >/dev/null 2>&1; then
+      _pass "a --lint never mutates the store, across every --mode/--dry-run ordering"
+    else
+      _fail "lint-no-mutate (a --lint silently migrated the store)" "$(SMARTSLURM_ROOT="$SMARTSLURM_ROOT" "$HERE/lint_no_mutate_guard.sh" 2>&1 | grep -i fail | head -6)"
+    fi
+  else
+    _fail "lint_no_mutate_guard.sh missing or not executable"
+  fi
+  echo
+}
+
+# ===========================================================================
 # jobRecords v1 -> v2 auto-migration (the data-loss regression from ld32's real
 # cluster: appending v2 rows to an un-migrated v1 store produced a MIXED file
 # whose v2 rows were then deleted by the v1-positional prune and ignored by the
@@ -3671,7 +3753,7 @@ _want rap_block_body && {
   ss_new_workspace "$WORK/rbb_hashat" >/dev/null 2>&1
   { printf '%s\n' '#!/bin/sh' '#@1,0,t,,,sbatch -p short -t 5' 'cat <<DOC > d.txt' '#@pipeline docs' 'DOC' '#@end'; } > pipeline.sh
   chmod +x pipeline.sh
-  ss_run_pipeline "./pipeline.sh" "sbatch -p short -t 5" --dryrun >/dev/null 2>&1 || true
+  ss_run_pipeline "./pipeline.sh" "sbatch -p short -t 5" --dry-run >/dev/null 2>&1 || true
   if grep -qi 'Error:' "$LAST_RUN_LOG"; then _pass "hashat: a '#@'-prefixed body line is rejected loudly (not silently dropped)"; else _fail "hashat: a '#@'-prefixed body line is rejected loudly"; fi
   # a '#@pipeline' mentioned INSIDE a string/command (not at column 0) is ordinary
   # body: it round-trips verbatim and runs (the common "pasted code mentions it" case)
@@ -3834,7 +3916,7 @@ _want pipeline_fuzz && {
       printf '#@1,0,findNumber,,input,sbatch -p short -c 1 --mem 2G -t 5:0\n'
       printf 'findNumber.sh $number $input > out.txt\n'; } > pipeline.sh
     SS_WF_MODE= timeout 60 bash "$rap" --script "./pipeline.sh 7" \
-        --sbatch-options "sbatch -p short -c 1 --mem 2G -t 5:0" --tmp noTmp --mode dryrun </dev/null >fz.log 2>&1
+        --sbatch-options "sbatch -p short -c 1 --mem 2G -t 5:0" --tmp noTmp --dry-run </dev/null >fz.log 2>&1
     frc=$?
     local drv; drv=$(ls smartSlurmLog/slurmPipeLine.*.sh 2>/dev/null | head -1)
     fid=$(grep -o -- '--pipeline=[^ ]*' "$drv" 2>/dev/null | head -1 | sed 's/--pipeline=//')
@@ -3849,7 +3931,7 @@ _want pipeline_fuzz && {
     { printf '#!/bin/sh\n#@pipeline fuzzpipe\nnumber=$1\ninput=numbers1.txt\n'; printf '%s\n' "$1"
       printf 'findNumber.sh $number $input > out.txt\n'; } > pipeline.sh
     SS_WF_MODE= timeout 60 bash "$rap" --script "./pipeline.sh 7" \
-        --sbatch-options "sbatch -p short -c 1 --mem 2G -t 5:0" --tmp noTmp --mode dryrun </dev/null >fz.log 2>&1
+        --sbatch-options "sbatch -p short -c 1 --mem 2G -t 5:0" --tmp noTmp --dry-run </dev/null >fz.log 2>&1
     frc=$?
   }
 
@@ -3885,7 +3967,7 @@ _want pipeline_fuzz && {
   cp "$HERE"/fixtures/pipeline_tag/findNumber.sh "$HERE"/fixtures/pipeline_tag/numbers1.txt .
   printf '#!/bin/sh\nnumber=$1\ninput=numbers1.txt\n#@1,0,findNumber,,input,sbatch -p short -c 1 --mem 2G -t 5:0\nfindNumber.sh $number $input > out.txt\n' > pipeline.sh
   SS_WF_MODE= timeout 60 bash "$rap" --script "./pipeline.sh 7" --pipeline 2024 \
-      --sbatch-options "sbatch -p short -c 1 --mem 2G -t 5:0" --tmp noTmp --mode dryrun </dev/null >flag.log 2>&1
+      --sbatch-options "sbatch -p short -c 1 --mem 2G -t 5:0" --tmp noTmp --dry-run </dev/null >flag.log 2>&1
   [ $? -ne 0 ] && _pass "--pipeline flag with an all-digit name is rejected" \
               || _fail "--pipeline all-digit rejected" "exited 0"
 
