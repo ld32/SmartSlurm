@@ -114,10 +114,12 @@ while [[ $# -gt 0 ]]; do
             require_option_value "$1" "$2"
             RUN_MODE="$2"
             MODE_DEPRECATED=yes
+            [ "$2" = dryrun ] && DRYRUN_REQUESTED=yes
             shift 2
             ;;
         --dry-run)
             RUN_MODE=dryrun
+            DRYRUN_REQUESTED=yes
             shift
             ;;
         --lint)
@@ -254,12 +256,15 @@ fi
 # hard error. The deprecation note fires only once a valid --mode has been accepted.
 [ "$RUN_MODE" = run ] && RUN_MODE=""
 [[ -z "$RUN_MODE" ]] || [[ "$RUN_MODE" == dryrun ]] || { echolog "Invalid --mode: '$RUN_MODE' (expected 'run' or 'dryrun')."; usage; }
-# --lint always IS a dry run. --lint sets LINT_MODE=yes AND RUN_MODE=dryrun, but a later
-# --mode run would reset RUN_MODE to "" above, desyncing the two: the up-front v1->v2
-# migration and the logDir backup (lines ~317/326) gate ONLY on RUN_MODE, so a lint with
-# RUN_MODE="" would silently mutate the store. Re-assert dryrun here (after the --mode
-# value is validated, so `--lint --mode <bogus>` is still a hard error) to keep a lint read-only.
-[ "${LINT_MODE:-}" = yes ] && RUN_MODE=dryrun
+# Dry run is sticky / fail-safe. If a dry run was requested ANYWHERE -- --dry-run, --mode
+# dryrun, or --lint (which is always a dry run) -- the run is a dry run, even if a later
+# (deprecated) --mode run also appeared. A real submission happens ONLY when nothing asked
+# for a dry run. This also keeps --lint read-only: --lint sets LINT_MODE=yes AND
+# RUN_MODE=dryrun, but a trailing --mode run would reset RUN_MODE to "" above, desyncing
+# them, and the up-front v1->v2 migration + logDir backup (lines ~317/326) gate ONLY on
+# RUN_MODE -- so a lint with RUN_MODE="" would silently mutate the store. Done AFTER the
+# --mode value is validated, so `--mode <bogus>` is still a hard error.
+{ [ "${DRYRUN_REQUESTED:-}" = yes ] || [ "${LINT_MODE:-}" = yes ]; } && RUN_MODE=dryrun
 [ "${MODE_DEPRECATED:-}" = yes ] && echolog "Note: --mode is deprecated; use --dry-run to dry-run, or omit it to run (the default). It still works for now."
 
 # --email: how cleanUp.sh emails you (default emailPerSample). noSuccEmail is the

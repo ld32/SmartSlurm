@@ -130,7 +130,7 @@ ss_purpose() {
     efficiency_file)    echo "cleanUp writes one unconditional per-job row to a per-run efficiency.tsv (flag, sample, status, alloc/used mem+time) for checkRun to read";;
     checkrun_efficiency) echo "checkRunGrid --efficiency drill-down views (overview/sample/step): Overall + per-sample bars, per-step and per-sample breakdowns, eff/used/alloc columns, time/mem toggles, color";;
     email_modes)        echo "runAsPipeline --email MODE: allJobs/successJobOnly/failedJobOnly send per-job mail (with plots) for the right jobs, requeueOnly mails only on auto-resubmit, noEmail sends nothing, bad modes are rejected";;
-    mode_run)           echo "runAsPipeline run/dry-run surface: --dry-run is the canonical toggle (run is the default); --mode run|dryrun still works but is DEPRECATED (prints a steering note; 'run' normalizes to the default real run instead of a reasonless usage()); a bogus mode is rejected (regression guard for the named-flag CLI)";;
+    mode_run)           echo "runAsPipeline run/dry-run surface: --dry-run is the canonical toggle (run is the default); --mode run|dryrun still works but is DEPRECATED (steering note; 'run' normalizes to the default real run instead of a reasonless usage()); dry-run is FAIL-SAFE/sticky (a dry-run request anywhere wins over a later --mode run); a bogus mode is rejected (regression guard for the named-flag CLI)";;
     lint_no_mutate)     echo "a --lint must leave the jobRecord store byte-unchanged in EVERY ordering vs --mode/--dry-run (adversary finding: --lint --mode run desynced LINT_MODE from RUN_MODE and silently migrated a v1 store behind a read-only lint); guard runs 6 orderings against a real v1 store";;
     email_consolidation) echo "cleanUp sends consolidated TEXT-ONLY mail (no pngs): per-sample break/complete alerts + one per-run efficiency email; no per-job spam, no hard-coded dev recipient";;
     migrate_v1)         echo "jobRecords v1->v2 auto-migration: headerless/20-col/21-col legacy, MIXED, both HYBRID orderings (v1 appended under a v2 header) and headerless-v2 stores migrate with zero loss + backup, survive the real cleanUp prune (no self-destruct), jobRecordsRepair diverts only junk; plus a property/fuzz + concurrency harness over randomized shapes (the ld32 data-loss regression)";;
@@ -3332,6 +3332,18 @@ _want mode_run && {
   assert_no_file "smartSlurmLog/1.0.hello.success"   "--dry-run toggle submitted nothing"
   assert_file "$(ls smartSlurmLog/slurmPipeLine.*.dryrun.sh 2>/dev/null | head -1)" "--dry-run toggle built the .dryrun.sh driver"
   assert_lacks "$LAST_RUN_LOG" "deprecated"          "--dry-run is canonical (no deprecation note)"
+
+  # (2c) FAIL-SAFE: dry-run is sticky. If dry-run was requested anywhere, a later
+  #      (deprecated) --mode run must NOT turn it into a real submission.
+  ss_new_workspace "$WORK/mode_safe1"; _mk_pipe
+  SS_RAP_ARGS="--dry-run --mode run" ss_run_pipeline "./pipeline.sh" "$OPTS"; rc=$?
+  assert_rc "$rc" 0                                  "--dry-run --mode run exits 0"
+  assert_contains "$LAST_RUN_LOG" "Dry run finished" "--dry-run then --mode run stays a dry run (fail-safe)"
+  assert_no_file "smartSlurmLog/1.0.hello.success"   "--dry-run then --mode run submitted nothing"
+  ss_new_workspace "$WORK/mode_safe2"; _mk_pipe
+  SS_RAP_ARGS="--mode dryrun --mode run" ss_run_pipeline "./pipeline.sh" "$OPTS"
+  assert_contains "$LAST_RUN_LOG" "Dry run finished" "--mode dryrun then --mode run stays a dry run (fail-safe)"
+  assert_no_file "smartSlurmLog/1.0.hello.success"   "--mode dryrun then --mode run submitted nothing"
 
   # (3) guard: a genuinely invalid mode is still rejected (no over-acceptance)
   ss_new_workspace "$WORK/mode_run_bad"; _mk_pipe
