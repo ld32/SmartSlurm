@@ -46,8 +46,30 @@ for param in "$@"; do
 done
 
 usage() {
-    echolog -e "Usage: \n${0##*/} --script \"bashScriptV2.sh [parameter1] [parameter2] ...\" --tmp useTmp|noTmp [--pipeline NAME] [--sbatch-options \"sbatch -p medium -t 24:0:0 -c 4\"] [--mode dryrun] [--lint] [--email emailPerSample|allJobs|successJobOnly|failedJobOnly|requeueOnly|noEmail] [--special checkpoint|excludeFailedNodes] [-v|--verbose | -q|--quiet]"
-    echolog -e "Pipeline identity (keeps each pipeline's resource history separate): --pipeline NAME overrides a '#@pipeline NAME' directive in the script header, which overrides the script basename. Add '#@pipeline <name>' near the top of the script to give it a stable, unique id."
+    echolog -e "Usage: ${0##*/} --script \"driver.sh [args...]\" --tmp useTmp|noTmp [options]
+
+Required:
+  --script \"SCRIPT [args...]\"
+                           annotated pipeline driver, quoted with its args
+  --tmp useTmp|noTmp       stage each step's I/O to \$TMPDIR (useTmp),
+                           or run in place (noTmp)
+
+Options:
+  --dry-run                build the driver but submit nothing (default: run)
+  --lint                   dry-run + report script errors, then stop
+  --pipeline NAME          resource-history id (see Pipeline identity below)
+  --sbatch-options \"...\"   default sbatch flags for steps that set none,
+                           e.g. \"sbatch -p short -t 2:0:0 -c 4\"
+  --email MODE             when to email; default emailPerSample. Others:
+                           allJobs, successJobOnly, failedJobOnly,
+                           requeueOnly, noEmail
+  --special MODE           checkpoint | excludeFailedNodes
+  -v / --verbose           more output
+  -q / --quiet             less output
+
+Pipeline identity (separate resource history per pipeline):
+  precedence:  --pipeline NAME  >  '#@pipeline NAME' header  >  script basename
+  Add '#@pipeline <name>' near the top for a stable, unique id."
     exit 1
 }
 
@@ -91,7 +113,14 @@ while [[ $# -gt 0 ]]; do
         --mode)
             require_option_value "$1" "$2"
             RUN_MODE="$2"
+            MODE_DEPRECATED=yes
+            [ "$2" = dryrun ] && DRYRUN_REQUESTED=yes
             shift 2
+            ;;
+        --dry-run)
+            RUN_MODE=dryrun
+            DRYRUN_REQUESTED=yes
+            shift
             ;;
         --lint)
             LINT_MODE=yes
@@ -219,7 +248,24 @@ fi
 
 [[ "$TMP_MODE" == useTmp ]] || [[ "$TMP_MODE" == noTmp ]] || usage
 
-[[ -z "$RUN_MODE" ]] || [[ "$RUN_MODE" == dryrun ]] || usage
+# Run / dry-run axis. The canonical flag is now --dry-run (run is the default, no flag).
+# --mode is DEPRECATED but still accepted for back-compat: 'run' (the old positional
+# keyword) normalizes to the canonical empty RUN_MODE -- downstream treats a NON-empty
+# RUN_MODE as a dry run (e.g. the slurmPipeLine.<sum>.dryrun.sh driver name on line ~298),
+# so 'run' must map to "" -- and 'dryrun' is equivalent to --dry-run. A bogus value is a
+# hard error. The deprecation note fires only once a valid --mode has been accepted.
+[ "$RUN_MODE" = run ] && RUN_MODE=""
+[[ -z "$RUN_MODE" ]] || [[ "$RUN_MODE" == dryrun ]] || { echolog "Invalid --mode: '$RUN_MODE' (expected 'run' or 'dryrun')."; usage; }
+# Dry run is sticky / fail-safe. If a dry run was requested ANYWHERE -- --dry-run, --mode
+# dryrun, or --lint (which is always a dry run) -- the run is a dry run, even if a later
+# (deprecated) --mode run also appeared. A real submission happens ONLY when nothing asked
+# for a dry run. This also keeps --lint read-only: --lint sets LINT_MODE=yes AND
+# RUN_MODE=dryrun, but a trailing --mode run would reset RUN_MODE to "" above, desyncing
+# them, and the up-front v1->v2 migration + logDir backup (lines ~317/326) gate ONLY on
+# RUN_MODE -- so a lint with RUN_MODE="" would silently mutate the store. Done AFTER the
+# --mode value is validated, so `--mode <bogus>` is still a hard error.
+{ [ "${DRYRUN_REQUESTED:-}" = yes ] || [ "${LINT_MODE:-}" = yes ]; } && RUN_MODE=dryrun
+[ "${MODE_DEPRECATED:-}" = yes ] && echolog "Note: --mode is deprecated; use --dry-run to dry-run, or omit it to run (the default). It still works for now."
 
 # --email: how cleanUp.sh emails you (default emailPerSample). noSuccEmail is the
 # old name for failedJobOnly. Passed to every job as lessEmail.

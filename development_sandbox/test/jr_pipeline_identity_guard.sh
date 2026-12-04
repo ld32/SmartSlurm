@@ -105,7 +105,7 @@ check_readonly() {
     local label="$1" pre post prebk postbk postun ex_pre ex_post
     if [ -e "$jr" ]; then ex_pre=1; pre=$(md5sum "$jr" | cut -d' ' -f1); else ex_pre=0; pre=ABSENT; fi
     prebk=$(ls "$jr".back.*.txt 2>/dev/null | wc -l)
-    rap --script "./pipeline.sh 777" --tmp noTmp --mode dryrun \
+    rap --script "./pipeline.sh 777" --tmp noTmp --dry-run \
         --sbatch-options "sbatch -p short -c 1 --mem 4G -t 50:0"
     if [ -e "$jr" ]; then ex_post=1; post=$(md5sum "$jr" | cut -d' ' -f1); else ex_post=0; post=ABSENT; fi
     postbk=$(ls "$jr".back.*.txt 2>/dev/null | wc -l)

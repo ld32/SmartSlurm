@@ -5,7 +5,7 @@
 # Source this from a test or an interactive shell:
 #     source test/lib/harness.sh
 #     ss_activate                 # set up PATH, sh->bash, scratch state
-#     ss_run_pipeline <script> <sbatchOpts> [--dryrun]
+#     ss_run_pipeline <script> <sbatchOpts> [--dry-run]
 #
 # It provides:
 #   ss_activate            - prepare environment (idempotent)
@@ -364,13 +364,13 @@ assert_near() {
 # stat_val KEY FILE : echo the value of KEY= in a stat file (empty if absent)
 stat_val() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -1; }
 
-# run the pipeline. usage: ss_run_pipeline "<script args>" "<sbatch opts>" [--dryrun]
+# run the pipeline. usage: ss_run_pipeline "<script args>" "<sbatch opts>" [--dry-run]
 # writes combined output to $LAST_RUN_LOG, returns rAP's exit code.
 ss_run_pipeline() {   # extra runAsPipeline options: SS_RAP_ARGS="--email allJobs"
   local script="$1" opts="$2" mode="${3:-}"
   export LAST_RUN_LOG="${MOCK_SLURM_STATE%/*}/rap.log"
   local mflag=()
-  [ "$mode" = "--dryrun" ] && mflag=(--mode dryrun)
+  [ "$mode" = "--dry-run" ] && mflag=(--dry-run)
   # Clear SS_WF_MODE for the rAP arm: runAsPipeline -> ssbatch -> the mock sbatch,
   # and if the user-workflow mode were still active the mock would register-don't-run
   # instead of executing, silently breaking the pipeline. This keeps a differential
