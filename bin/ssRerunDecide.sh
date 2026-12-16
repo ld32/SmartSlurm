@@ -36,37 +36,40 @@ if [ -n "${smartSlurmRerun:-}" ]; then
 elif [ "${1:-}" = dryrun ]; then
     x=failed                                   # a dry run previews the default, never prompts
 else
+    interactive=1
     {
         echo
         echo "!!! Some jobs already completed. What would you like to re-run?"
-        echo "    (type the letter or the full word, then Enter)"
+        echo "    (type a letter or the full word, then press Enter)"
         echo
-        echo "  (a/all)     re-run ALL successful jobs (redo completed work)."
+        printf '  %-12s %-38s %s\n' "Everything"  "re-run ALL jobs (failed + successful)" "(a, all)"
+        printf '  %-12s %-38s %s\n' "Failed-only" "re-run ONLY failed/incomplete jobs"    "(f, failed, Enter)"
+        printf '  %-12s %-38s %s\n' "Step"        "re-run from a step you choose onward"  "(s, step)"
+        printf '  %-12s %-38s %s\n' "Abort"       "abort, submit nothing"                 "(c, cancel)"
         echo
-        echo "  (f/failed)  re-run only failed/incomplete jobs, keep successful ones.  [default]"
-        echo
-        echo "  (s/step)    re-run from a step onward (pick from completed steps: $reachable)."
-        echo
-        echo "  (c/cancel)  abort without submitting."
-        echo
-        printf 'Choice [a/f/s/c, default f=failed]: '
+        printf 'Choice [Enter = Failed-only]: '
     } >&2
     read x </dev/tty || x=""
-    if [ -z "$x" ]; then
-        echo "No choice entered -- using the default: re-run only failed/incomplete jobs." >&2
-    else
-        echo "You chose: $x" >&2
-    fi
+    [ -z "$x" ] && emptyChoice=1
 fi
 x=${x:-failed}
 
+# say -- print a plain-language confirmation of what will happen (interactive runs only).
+say(){ [ -n "${interactive:-}" ] && echo "$*" >&2; }
+
 case "$x" in
     all|yall|a|A)
+        say "=> Re-running EVERYTHING: all failed AND successful jobs (completed work will be redone)."
         touch "$logDir/reRunAllSuccessJobs.txt" ;;
     failed|nall|f|F)
+        if [ -n "${emptyChoice:-}" ]; then
+            say "=> No choice entered -- using the default: re-running ONLY failed/incomplete jobs, keeping the successful ones."
+        else
+            say "=> Re-running ONLY failed/incomplete jobs; the successful ones are kept."
+        fi
         touch "$logDir/skipAllSuccessJobs.txt" ;;
     cancel|q|quit|c|C)
-        echo "Cancelled -- no jobs submitted." >&2
+        echo "=> Cancelled -- nothing was submitted." >&2
         exit 2 ;;
     step|ystep|from|fromStep|fromStep:*|from:*|s|S)
         fromStep=""
@@ -75,18 +78,22 @@ case "$x" in
             echo "Completed steps you can re-run from:" >&2
             for s in $reachable; do
                 nm=$(awk -v s=$s 'NR>1 && $3 ~ ("^"s"\\.") {split($3,f,"."); print f[3]; exit}' "$logDir/allJobs.txt" 2>/dev/null)
-                echo "    $s  $nm" >&2
+                printf '    %-4s %s\n' "$s" "$nm" >&2
             done
             printf 'Re-run from which step? ' >&2
             read fromStep </dev/tty || fromStep=""
-            [ -z "$fromStep" ] && echo "No step entered." >&2 || echo "You chose step: $fromStep" >&2
         fi
         if [[ " $reachable " != *" $fromStep "* ]]; then
-            echo "Step '$fromStep' is not in the completed set ($reachable); nothing to re-run there." >&2
+            if [ -z "$fromStep" ]; then
+                echo "=> No step entered; keeping all successful jobs (re-running failures only)." >&2
+            else
+                echo "=> Step '$fromStep' is not in the completed set ($reachable); keeping all successful jobs (re-running failures only)." >&2
+            fi
             # invalid target -> keep all successful (safe default); do not abort the run
             touch "$logDir/skipAllSuccessJobs.txt"
             exit 0
         fi
+        say "=> Re-running from step $fromStep onward; earlier completed steps are kept."
         # keep steps below the chosen one, re-run it and everything above (downstream
         # then propagates through the live dependencies).
         for s in $reachable; do
@@ -94,7 +101,7 @@ case "$x" in
             else touch "$logDir/skipAllSuccessJobs$s.txt"; fi
         done ;;
     *)
-        echo "Unrecognized choice; keeping successful jobs (re-running failures only)." >&2
+        echo "=> Unrecognized choice '$x' -- keeping successful jobs (re-running failures only)." >&2
         touch "$logDir/skipAllSuccessJobs.txt" ;;
 esac
 exit 0
