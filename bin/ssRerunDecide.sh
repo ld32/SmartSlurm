@@ -39,31 +39,36 @@ else
     {
         echo
         echo "!!! Some jobs already completed. What would you like to re-run?"
+        echo "    (type the letter or the full word, then Enter)"
         echo
-        echo "all      re-run ALL successful jobs (redo completed work)."
+        echo "  (a/all)     re-run ALL successful jobs (redo completed work)."
         echo
-        echo "failed   re-run only failed/incomplete jobs, keep successful ones. [default]"
+        echo "  (f/failed)  re-run only failed/incomplete jobs, keep successful ones.  [default]"
         echo
-        echo "step     re-run from a step onward (pick from completed steps: $reachable)."
+        echo "  (s/step)    re-run from a step onward (pick from completed steps: $reachable)."
         echo
-        echo "cancel   abort without submitting."
+        echo "  (c/cancel)  abort without submitting."
         echo
-        printf 'Choice [failed]: '
+        printf 'Choice [a/f/s/c, default f=failed]: '
     } >&2
     read x </dev/tty || x=""
-    echo "You typed: \"$x\"" >&2
+    if [ -z "$x" ]; then
+        echo "No choice entered -- using the default: re-run only failed/incomplete jobs." >&2
+    else
+        echo "You chose: $x" >&2
+    fi
 fi
 x=${x:-failed}
 
 case "$x" in
-    all|yall)
+    all|yall|a|A)
         touch "$logDir/reRunAllSuccessJobs.txt" ;;
-    failed|nall)
+    failed|nall|f|F)
         touch "$logDir/skipAllSuccessJobs.txt" ;;
-    cancel|q|quit)
+    cancel|q|quit|c|C)
         echo "Cancelled -- no jobs submitted." >&2
         exit 2 ;;
-    step|ystep|from|fromStep|fromStep:*|from:*)
+    step|ystep|from|fromStep|fromStep:*|from:*|s|S)
         fromStep=""
         case "$x" in fromStep:*|from:*) fromStep=${x#*:};; esac
         if [ -z "$fromStep" ]; then
@@ -74,7 +79,7 @@ case "$x" in
             done
             printf 'Re-run from which step? ' >&2
             read fromStep </dev/tty || fromStep=""
-            echo "You typed: \"$fromStep\"" >&2
+            [ -z "$fromStep" ] && echo "No step entered." >&2 || echo "You chose step: $fromStep" >&2
         fi
         if [[ " $reachable " != *" $fromStep "* ]]; then
             echo "Step '$fromStep' is not in the completed set ($reachable); nothing to re-run there." >&2
