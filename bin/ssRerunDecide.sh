@@ -58,20 +58,20 @@ x=${x:-failed}
 say(){ [ -n "${interactive:-}" ] && echo "$*" >&2; }
 
 case "$x" in
-    all|yall|a|A)
+    all|yall|a|A|Everything|everything)
         say "=> Re-running EVERYTHING: all failed AND successful jobs (completed work will be redone)."
         touch "$logDir/reRunAllSuccessJobs.txt" ;;
-    failed|nall|f|F)
+    failed|nall|f|F|Failed-only|failed-only)
         if [ -n "${emptyChoice:-}" ]; then
             say "=> No choice entered -- using the default: re-running ONLY failed/incomplete jobs, keeping the successful ones."
         else
             say "=> Re-running ONLY failed/incomplete jobs; the successful ones are kept."
         fi
         touch "$logDir/skipAllSuccessJobs.txt" ;;
-    cancel|q|quit|c|C)
+    cancel|q|quit|c|C|Abort|abort)
         echo "=> Cancelled -- nothing was submitted." >&2
         exit 2 ;;
-    step|ystep|from|fromStep|fromStep:*|from:*|s|S)
+    step|ystep|from|fromStep|fromStep:*|from:*|s|S|Step)
         fromStep=""
         case "$x" in fromStep:*|from:*) fromStep=${x#*:};; esac
         if [ -z "$fromStep" ]; then
