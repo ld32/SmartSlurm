@@ -145,18 +145,20 @@ _want linear_order && {
   echo "== checkRunGrid linear view: SUBMISSION order preserved (step 1 above step 3), not status-grouped =="
   ss_new_workspace "$WORK/ui_linorder"
   L=smartSlurmLog; mkdir -p "$L"
-  # a ragged run (disjoint samples per step) -> linear view. step 1 is DONE,
-  # step 3 is RUNNING: the old status-grouped order floated the running step-3
-  # jobs to the top (numbered before the done step-1 jobs). They must now read in
-  # submission order: 1.0.* , then 2.1.* , then 3.2.*.
+  # A ragged run (disjoint samples per step). NOTE: a ragged run now renders the
+  # COLLAPSED grid (see the `collapsed` block); this block instead pins
+  # render_linear's ordering, so it FORCES the linear view with --linear. step 1
+  # is DONE, step 3 is RUNNING: the old status-grouped order floated the running
+  # step-3 jobs to the top (numbered before the done step-1 jobs). They must read
+  # in submission order: 1.0.* , then 2.1.* , then 3.2.*.
   { printf 'job_id\tdepend_on\tjob_flag\n'; i=1000
     for n in 1 2 3; do printf '%s\tnull\t1.0.findNumber.%s\n' "$((i++))" "$n"; : > "$L/1.0.findNumber.$n.success"; done
     printf '%s\tnull\t2.1.mergeNumber\n' "$((i++))"; : > "$L/2.1.mergeNumber.success"
     for n in 4 5 6; do printf '%s\tnull\t3.2.findNumber1.%s\n' "$((i++))" "$n"; printf 'started\n' > "$L/3.2.findNumber1.$n.out"; done
   } > "$L/allJobs.txt"
 
-  checkRunGrid --render --no-color --no-hint --log "$L" > lo.txt 2>&1
-  assert_contains lo.txt "showing linear view" "ragged run renders the linear view"
+  checkRunGrid --render --linear --no-color --no-hint --log "$L" > lo.txt 2>&1
+  assert_contains lo.txt "showing linear view" "forced linear view is produced for a ragged run"
   s1=$(grep -n '1\.0\.findNumber\.1'  lo.txt | head -1 | cut -d: -f1)
   s2=$(grep -n '2\.1\.mergeNumber'    lo.txt | head -1 | cut -d: -f1)
   s3=$(grep -n '3\.2\.findNumber1\.4' lo.txt | head -1 | cut -d: -f1)
@@ -175,10 +177,70 @@ _want linear_order && {
 }
 
 # ===========================================================================
+_want collapsed && {
+  echo "== checkRunGrid engine: COLLAPSED grid for a ragged run (tiers + n/a fill + address resolve) =="
+  ss_new_workspace "$WORK/ui_collapsed"
+  L=smartSlurmLog; mkdir -p "$L"
+  # A ragged run with THREE tiers, like ChIP-seq: individual samples (1,2,3) go
+  # through step 1; a later step RE-GROUPS onto a disjoint axis (groups 7,8 at
+  # step 2); and an experiment-level step (3) spans everything. This used to fall
+  # to the linear view; it now renders ONE collapsed grid -- individual rows, a
+  # group tier, and an experiment row -- with n/a fill where a tier skips a step.
+  { printf 'job_id\tdepend_on\tjob_flag\n'; i=2000
+    for n in 1 2 3; do printf '%s\tnull\t1.0.align.%s\n'    "$((i++))" "$n"; : > "$L/1.0.align.$n.success"; done
+    for g in 7 8; do   printf '%s\tnull\t2.1.perGroup.%s\n' "$((i++))" "$g"; : > "$L/2.1.perGroup.$g.success"; done
+    printf '%s\tnull\t3.2.aggregate\n' "$((i++))"; printf 'started\n' > "$L/3.2.aggregate.out"
+  } > "$L/allJobs.txt"
+
+  checkRunGrid --render --no-color --no-hint --log "$L" > col.txt 2>&1
+  # it is a grid, NOT the linear fallback
+  if grep -q 'showing linear view' col.txt; then _fail "ragged run renders the COLLAPSED grid (not linear)"; else _pass "ragged run renders the COLLAPSED grid (not linear)"; fi
+  if grep -qE 'sample .*row' col.txt; then _pass "collapsed: sample/row header present"; else _fail "collapsed: sample/row header present"; fi
+  assert_contains col.txt "n/a"              "collapsed: legend documents the n/a cell"
+  assert_contains col.txt "experiment-level" "collapsed: experiment row present"
+  # the regroup axis (groups 7,8) is shown as its own tier of rows
+  if grep -qE '^[[:space:]]*7[[:space:]]' col.txt && grep -qE '^[[:space:]]*8[[:space:]]' col.txt; then
+    _pass "collapsed: group tier rows (7,8) present"; else _fail "collapsed: group tier rows (7,8) present"; fi
+
+  # address resolution across the tiers (letters are a..c individual, d..e group,
+  # f experiment -- the render and the resolver share _collapsed_rows' order)
+  chk() { local got; got="$(checkRunGrid --resolve "$1" --log "$L" 2>/dev/null)"
+          [ "$got" = "$2" ] && _pass "resolve $1 -> $2" || _fail "resolve $1 -> $2" "got '$got'"; }
+  chk a1 1.0.align.1          # individual tier
+  chk c1 1.0.align.3
+  chk d2 2.1.perGroup.7       # group tier (first group row)
+  chk e2 2.1.perGroup.8
+  chk f3 3.2.aggregate        # experiment row
+  # a cell a row's tier does NOT run is n/a -> resolves to nothing (exit 1), never
+  # a wrong log. This is the safety property that matters most.
+  checkRunGrid --resolve a2 --log "$L" >/dev/null 2>&1; assert_rc $? 1 "n/a cell a2 (individual has no group step) resolves to no job"
+  checkRunGrid --resolve d1 --log "$L" >/dev/null 2>&1; assert_rc $? 1 "n/a cell d1 (group has no individual step) resolves to no job"
+  # the experiment step is also reachable by its E-address alias
+  chk E3 3.2.aggregate
+  # REGRESSION (render/resolve agreement): row letter 'e' is a REAL rendered row
+  # here (group 8, tier 2), and at the experiment-level step 3 its cell renders as
+  # n/a (░). Typing the lowercase address 'e3' must therefore resolve to NOTHING --
+  # it must NOT be shadowed by the experiment-'E' alias and hand back the
+  # experiment-level log (3.2.aggregate) for a cell the grid shows as n/a. Uppercase
+  # E3 (just above) is the only address that reaches the experiment job. Before the
+  # mode-aware fix, 'e3' leaked 3.2.aggregate -- a wrong-log-served bug.
+  checkRunGrid --resolve e3 --log "$L" >/dev/null 2>&1; assert_rc $? 1 "n/a cell e3 (row e=group at experiment step) resolves to no job, not the experiment log"
+
+  # budget guard: when the collapsed grid would exceed the row cap, fall back to
+  # linear rather than draw a sparse wall (here forced with a cap of 1).
+  CHECKRUN_GRID_ROWCAP=1 checkRunGrid --render --no-color --no-hint --log "$L" > colcap.txt 2>&1
+  assert_contains colcap.txt "showing linear view" "collapsed: row-cap budget falls back to linear"
+  echo
+}
+
+# ===========================================================================
 _want linear_hint && {
   echo "== checkRun controller (pty): command hint matches the view (numbers in linear, b2 in grid) =="
   if command -v python3 >/dev/null 2>&1; then
-    # (a) ragged -> linear view -> hint must instruct a job NUMBER, never 'b2'
+    # (a) a run that renders the LINEAR view -> hint must instruct a job NUMBER,
+    # never 'b2'. A ragged run now collapses to a grid, so to reach the linear
+    # view we drop the collapsed-grid row budget to 1 (CHECKRUN_GRID_ROWCAP=1):
+    # the run exceeds it and falls through to linear, exercising the linear hint.
     ss_new_workspace "$WORK/ui_linhint"
     : > .smartSlurm.log            # checkRun refuses to launch without the submission log
     L=smartSlurmLog; mkdir -p "$L"
@@ -186,10 +248,10 @@ _want linear_hint && {
       for n in 1 2 3; do printf '%s\tnull\t1.0.findNumber.%s\n' "$((i++))" "$n"; : > "$L/1.0.findNumber.$n.success"; done
       for n in 4 5 6; do printf '%s\tnull\t3.2.findNumber1.%s\n' "$((i++))" "$n"; printf 'started\n' > "$L/3.2.findNumber1.$n.out"; done
     } > "$L/allJobs.txt"
-    export COLUMNS=100 LINES=44
+    export COLUMNS=100 LINES=44 CHECKRUN_GRID_ROWCAP=1
     printf '%s\n' "@WAIT:0.6" "qq" | drive_checkrun lh.txt
-    unset COLUMNS LINES
-    assert_contains lh.txt "showing linear view" "ragged run renders the linear view in checkRun"
+    unset COLUMNS LINES CHECKRUN_GRID_ROWCAP
+    assert_contains lh.txt "showing linear view" "budget-exceeded run renders the linear view in checkRun"
     assert_contains lh.txt "type a job number"   "linear hint tells the user to type a number"
     if grep -q 'b2' lh.txt; then _fail "linear hint must NOT mention the grid address b2"; else _pass "linear hint does not mention grid address b2"; fi
 
