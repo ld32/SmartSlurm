@@ -525,14 +525,28 @@ fi
 # ---- linear ordering: the ONE source of truth ------------------------------
 # Both the linear render (render_linear) and the plain-integer address resolver
 # derive their numbering from this exact sequence, so the number a user sees in
-# the linear view always resolves to the same job.  Order is SUBMISSION order
-# (allJobs.txt / jobrows order: step 1 jobs above step 2 above step 3, as the
-# user submitted them) -- NOT grouped by status, which reordered the list
-# confusingly (a running step 3 floating above a done step 1).  Status stays
-# visible via each row's glyph.  Every row is included (orphans too), so no job
-# is unaddressable.  Change the order in exactly one place: here.
-linear_flags() {   # emit flags in submission order, one per line (1-based)
-  echo "$jobrows" | awk -F'|' '$1!=""{print $1}'
+# the linear view always resolves to the same job.  Change the order in exactly
+# one place: here.
+#
+# Order is SAMPLE-GROUPED (sample-major): each sample's jobs form one contiguous
+# block -- samples in version-sort order (the same order the grid lists rows),
+# steps ascending within a sample -- and the experiment-level jobs (empty sample)
+# come LAST as a final block.  This is what lets render_linear draw one clean
+# block per sample with a divider between them, and it is stable and status-
+# INDEPENDENT: nothing floats by status (the old status-grouped order let a
+# running step-3 job float above a done step-1 job, which was confusing).  Every
+# row is included (orphans too), so no job is unaddressable.
+linear_flags() {   # emit flags in sample-grouped order, one per line (1-based)
+  # Sort key: class (0=per-sample, 1=experiment-level -> last) | sample (-V) |
+  # step (-n) | flag (-V, deterministic fanout tie-break).  Flags carry no tab,
+  # so the tab-delimited key and `cut` are safe.  Per-key V/n modifiers are used
+  # elsewhere in this file (_collapsed_rows), so this is portable here.
+  echo "$jobrows" | awk -F'|' '
+    $1==""{next}
+    { cls=($4==""?1:0); samp=($4==""?"":$4)
+      printf "%d\t%s\t%d\t%s\n", cls, samp, $2, $1 }' \
+  | sort -t$'\t' -k1,1n -k2,2V -k3,3n -k4,4V \
+  | cut -f4
 }
 
 # _resolve_row ROWLETTERS STEP -> echo the per-sample flag(s) for that grid cell.
@@ -746,19 +760,143 @@ print_legend() {
 render_linear() {
   print_header
   echo
-  # One numbered list in SUBMISSION order (allJobs.txt order), so step 1 jobs sit
-  # above step 2 above step 3 regardless of status.  Status is shown per row via
-  # the glyph, not used to reorder.  The number printed is exactly what
-  # `--resolve <N>` returns, since both derive from linear_flags()'s order.
-  local i=0 fl st
-  while IFS='|' read -r fl _ _ _ _ st _; do
-    [ -z "$fl" ] && continue
-    i=$((i+1)); printf '  %3d  %s   %s\n' "$i" "$(glyph "$st")" "$fl"
+  # Sample-blocked linear view.  Jobs are numbered and ordered by linear_flags()
+  # (sample-grouped: one contiguous block per sample, experiment-level last), so
+  # the number printed is exactly what `--resolve <N>` returns.  Each sample is a
+  # block -- a bold header, its numbered job lines, a divider -- and blocks are
+  # packed WHOLE into N columns (a block is never split across a column boundary).
+  # N comes from the terminal width (CHECKRUN_LINEAR_COLS caps it, default 2) and
+  # falls back to 1 when narrow.
+
+  # flag -> (status, sample) lookup
+  local -A ST SM
+  local _f _stp _nm _sm _fn _s6 _dp
+  while IFS='|' read -r _f _stp _nm _sm _fn _s6 _dp; do
+    [ -z "$_f" ] && continue
+    ST["$_f"]="$_s6"; SM["$_f"]="$_sm"
   done <<<"$jobrows"
+
+  # Build entries (header + job rows) grouped into blocks, in linear_flags order.
+  local -a EN_TYPE EN_NUM EN_ST EN_FLAG EN_LABEL      # per entry
+  local -a B_START B_LEN B_LABEL                      # per block
+  local nb=-1 ne=0 num=0 prevsamp=$'\001' fl samp
+  while IFS= read -r fl; do
+    [ -z "$fl" ] && continue
+    num=$((num+1)); samp="${SM[$fl]-}"
+    if [ "$samp" != "$prevsamp" ]; then
+      [ "$nb" -ge 0 ] && B_LEN[$nb]=$(( ne - B_START[nb] ))
+      nb=$((nb+1)); B_START[$nb]=$ne
+      if [ -z "$samp" ]; then B_LABEL[$nb]='(experiment-level)'; else B_LABEL[$nb]="$samp"; fi
+      EN_TYPE[$ne]=h; EN_LABEL[$ne]="${B_LABEL[nb]}"; ne=$((ne+1))
+      prevsamp="$samp"
+    fi
+    EN_TYPE[$ne]=j; EN_NUM[$ne]=$num; EN_ST[$ne]="${ST[$fl]-pending}"; EN_FLAG[$ne]="$fl"; ne=$((ne+1))
+  done < <(linear_flags)
+  [ "$nb" -ge 0 ] && B_LEN[$nb]=$(( ne - B_START[nb] ))
+  local nblocks=$((nb+1))
+
+  if [ "$nblocks" -gt 0 ]; then
+    # --- column width: widest job/header entry --------------------------------
+    local NUMW=${#num}; [ "$NUMW" -lt 3 ] && NUMW=3
+    local PFX=$(( 2 + NUMW + 2 + 1 + 3 ))         # "  NNN  " + glyph(1) + "   "
+    local cw=0 e w
+    for ((e=0;e<ne;e++)); do
+      if [ "${EN_TYPE[e]}" = j ]; then w=$(( PFX + ${#EN_FLAG[e]} ))
+      else w=$(( 1 + ${#EN_LABEL[e]} )); fi
+      [ "$w" -gt "$cw" ] && cw=$w
+    done
+
+    # --- how many columns fit -------------------------------------------------
+    local termw; termw="${COLUMNS:-$(tput cols 2>/dev/null || echo 100)}"
+    [ -z "$termw" ] && termw=100
+    local gutter=2 desired="${CHECKRUN_LINEAR_COLS:-2}"
+    [ "$desired" -gt 4 ] && desired=4; [ "$desired" -lt 1 ] && desired=1
+    local fit=1; [ "$cw" -gt 0 ] && fit=$(( (termw + gutter) / (cw + gutter) ))
+    [ "$fit" -lt 1 ] && fit=1
+    local ncols=$desired
+    [ "$ncols" -gt "$fit" ] && ncols=$fit
+    [ "$ncols" -gt "$nblocks" ] && ncols=$nblocks
+    [ "$ncols" -lt 1 ] && ncols=1
+    local colw=$cw
+    [ "$ncols" -eq 1 ] && [ "$colw" -gt "$termw" ] && colw=$termw
+    [ "$colw" -lt $((PFX+1)) ] && colw=$((PFX+1))
+    local flagw=$(( colw - PFX )); [ "$flagw" -lt 1 ] && flagw=1
+    local labw=$(( colw - 1 ));    [ "$labw"  -lt 1 ] && labw=1
+
+    # --- pack whole blocks into columns, balanced by height (never split) -----
+    local total_h=0 bi
+    for ((bi=0;bi<nblocks;bi++)); do total_h=$(( total_h + B_LEN[bi] + 1 )); done
+    local target=$(( (total_h + ncols - 1) / ncols ))
+    local -a B_COL; local c=0 curh=0 bh
+    for ((bi=0;bi<nblocks;bi++)); do
+      bh=$(( B_LEN[bi] + 1 ))
+      if [ "$curh" -gt 0 ] && [ $(( curh + bh )) -gt "$target" ] && [ "$c" -lt $(( ncols-1 )) ]; then
+        c=$((c+1)); curh=0
+      fi
+      B_COL[$bi]=$c; curh=$(( curh + bh ))
+    done
+    if [ -n "${CHECKRUN_LINEAR_DEBUG:-}" ]; then
+      printf '#geom termw=%d cw=%d fit=%d ncols=%d colw=%d nblocks=%d\n' \
+        "$termw" "$cw" "$fit" "$ncols" "$colw" "$nblocks" >&2
+      for ((bi=0;bi<nblocks;bi++)); do
+        printf '#blk col=%d lines=%d sample=%s\n' "${B_COL[bi]}" "${B_LEN[bi]}" "${B_LABEL[bi]}" >&2
+      done
+    fi
+
+    # --- build each column's visible lines (color-safe: pad by display width) --
+    local DIV; DIV="${C_GREY}$(_repeat "$colw" '─')${C_OFF}"
+    local -a COL_0 COL_1 COL_2 COL_3
+    local buf lab g vw pad
+    for ((c=0;c<ncols;c++)); do
+      buf=""
+      for ((bi=0;bi<nblocks;bi++)); do
+        [ "${B_COL[bi]}" -ne "$c" ] && continue
+        for ((e=B_START[bi]; e<B_START[bi]+B_LEN[bi]; e++)); do
+          if [ "${EN_TYPE[e]}" = h ]; then
+            lab="${EN_LABEL[e]}"; [ "${#lab}" -gt "$labw" ] && lab="${lab:0:$((labw-1))}…"
+            vw=$(_dwidth "$lab"); pad=$(( labw - vw )); [ "$pad" -lt 0 ] && pad=0
+            buf+="$(printf ' %s%s%*s%s' "$C_BOLD" "$lab" "$pad" '' "$C_OFF")"$'\n'
+          else
+            fl="${EN_FLAG[e]}"; [ "${#fl}" -gt "$flagw" ] && fl="${fl:0:$((flagw-1))}…"
+            g="$(glyph "${EN_ST[e]}")"; vw=$(_dwidth "$fl"); pad=$(( flagw - vw )); [ "$pad" -lt 0 ] && pad=0
+            buf+="$(printf '  %*d  %s   %s%*s' "$NUMW" "${EN_NUM[e]}" "$g" "$fl" "$pad" '')"$'\n'
+          fi
+        done
+        buf+="$DIV"$'\n'
+      done
+      case $c in 0) mapfile -t COL_0 <<<"${buf%$'\n'}";; 1) mapfile -t COL_1 <<<"${buf%$'\n'}";;
+                 2) mapfile -t COL_2 <<<"${buf%$'\n'}";; 3) mapfile -t COL_3 <<<"${buf%$'\n'}";; esac
+    done
+
+    # --- zip the columns together, row by row ---------------------------------
+    local maxrows=0 cnt
+    for ((c=0;c<ncols;c++)); do
+      case $c in 0) cnt=${#COL_0[@]};; 1) cnt=${#COL_1[@]};; 2) cnt=${#COL_2[@]};; 3) cnt=${#COL_3[@]};; esac
+      [ "$cnt" -gt "$maxrows" ] && maxrows=$cnt
+    done
+    local gstr; gstr="$(_repeat "$gutter" ' ')"
+    local blank; blank="$(_repeat "$colw" ' ')"
+    local r physical cell
+    for ((r=0;r<maxrows;r++)); do
+      physical=""
+      for ((c=0;c<ncols;c++)); do
+        case $c in 0) cell="${COL_0[r]-}";; 1) cell="${COL_1[r]-}";; 2) cell="${COL_2[r]-}";; 3) cell="${COL_3[r]-}";; esac
+        if [ "$c" -lt $((ncols-1)) ]; then
+          [ -z "$cell" ] && cell="$blank"
+          physical+="$cell$gstr"
+        else
+          physical+="$cell"
+        fi
+      done
+      physical="${physical%"${physical##*[! ]}"}"   # rstrip trailing spaces
+      printf '%s\n' "$physical"
+    done
+  fi
+
   print_legend
   echo
   echo "This run does not flatten to a clean sample x step grid; showing linear view."
-  if [ -z "$NO_HINT" ]; then echo "Type a job number to view its log."; fi
+  if [ -z "$NO_HINT" ]; then echo "Type a job number to view its log; samples are blocked, experiment-level last."; fi
 }
 
 # ================= GRID =================

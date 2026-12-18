@@ -122,57 +122,132 @@ _want linear && {
   cp "$TEST_DIR"/fixtures/clean_2step/* .; chmod +x ./*.sh
   ss_run_pipeline "./pipeline.sh 777" "sbatch -p short -c 1 --mem 4G -t 50:0" >/dev/null 2>&1
 
-  checkRunGrid --render --linear --no-color --no-hint --log smartSlurmLog > lin.txt 2>&1
+  # The sample-blocked linear view packs jobs into N columns by width. Force a
+  # single column so every job sits on its own line -> the N->flag extraction is
+  # exact. COLUMNS=200 so flags are never truncated.
+  CHECKRUN_LINEAR_COLS=1 COLUMNS=200 checkRunGrid --render --linear --no-color --no-hint --log smartSlurmLog > lin.txt 2>&1
   assert_contains lin.txt "linear view" "linear: linear view is produced"
   # regression: a successful render must exit 0 even with --no-hint (a trailing
   # '[ -z "$NO_HINT" ] && echo' once leaked exit 1, tripping checkRun's fallback)
   checkRunGrid --render --linear --no-hint --log smartSlurmLog >/dev/null 2>&1; assert_rc $? 0 "linear render exits 0 with --no-hint"
   checkRunGrid --render         --no-hint --log smartSlurmLog >/dev/null 2>&1; assert_rc $? 0 "grid render exits 0 with --no-hint"
-  # the number shown for each job MUST resolve to that same job
+  # the number shown for each job MUST resolve to that same job (1-column: one job/line)
   ok=1
   while read -r num _glyph flag; do
     [ -z "${num:-}" ] && continue
     n="$(checkRunGrid --resolve "$num" --log smartSlurmLog 2>/dev/null)"
     [ "$n" = "$flag" ] || { ok=0; echo "       mismatch: N=$num render=$flag resolve=$n"; }
   done < <(grep -E '^[[:space:]]+[0-9]+[[:space:]]' lin.txt | awk '{print $1, $2, $3}')
-  [ "$ok" = 1 ] && _pass "linear: render number N == resolve N for every job" \
-                || _fail "linear: render/resolve numbering disagree"
+  [ "$ok" = 1 ] && _pass "linear: render number N == resolve N for every job (1 column)" \
+                || _fail "linear: render/resolve numbering disagree (1 column)"
+
+  # Numbering is LAYOUT-INVARIANT: packing the same jobs into 2 columns must show
+  # the SAME number next to each flag. Extract every (N, flag) pair from each
+  # render and compare the maps (both columns covered). Guards a packing bug that
+  # would renumber jobs when the layout changes.
+  CHECKRUN_LINEAR_COLS=2 COLUMNS=200 checkRunGrid --render --linear --no-color --no-hint --log smartSlurmLog > lin2.txt 2>&1
+  pairs() { grep -oE '(^|[[:space:]])[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[0-9][^[:space:]]*' "$1" \
+            | awk '{print $1"="$NF}' | sort -n; }
+  if [ "$(pairs lin.txt)" = "$(pairs lin2.txt)" ] && [ -n "$(pairs lin.txt)" ]; then
+    _pass "linear: N->flag map is identical in 1-column and 2-column layouts"
+  else _fail "linear: 2-column packing changed the numbering"; fi
+
+  # aesthetics: each sample is a labelled block with a divider; headers carry the
+  # sample name, not a leading number.
+  assert_contains lin.txt "─" "linear: sample blocks are separated by a divider rule"
   echo
 }
 
 # ===========================================================================
 _want linear_order && {
-  echo "== checkRunGrid linear view: SUBMISSION order preserved (step 1 above step 3), not status-grouped =="
+  echo "== checkRunGrid linear view: SAMPLE-GROUPED order (per-sample blocks, experiment-level last), status-independent =="
   ss_new_workspace "$WORK/ui_linorder"
   L=smartSlurmLog; mkdir -p "$L"
   # A ragged run (disjoint samples per step). NOTE: a ragged run now renders the
   # COLLAPSED grid (see the `collapsed` block); this block instead pins
-  # render_linear's ordering, so it FORCES the linear view with --linear. step 1
-  # is DONE, step 3 is RUNNING: the old status-grouped order floated the running
-  # step-3 jobs to the top (numbered before the done step-1 jobs). They must read
-  # in submission order: 1.0.* , then 2.1.* , then 3.2.*.
+  # render_linear's ordering, so it FORCES the linear view with --linear and ONE
+  # column (so order reads straight down). The linear view is now SAMPLE-GROUPED:
+  # each sample's jobs form one contiguous block (samples in version-sort order),
+  # the experiment-level job (empty sample, here 2.1.mergeNumber) comes LAST, and
+  # the order is status-INDEPENDENT. step 1 is DONE and step 3 is RUNNING, yet
+  # sample 1 (done) still precedes sample 4 (running) by sample order, not status
+  # -- the property the old status-grouped order violated.
   { printf 'job_id\tdepend_on\tjob_flag\n'; i=1000
     for n in 1 2 3; do printf '%s\tnull\t1.0.findNumber.%s\n' "$((i++))" "$n"; : > "$L/1.0.findNumber.$n.success"; done
     printf '%s\tnull\t2.1.mergeNumber\n' "$((i++))"; : > "$L/2.1.mergeNumber.success"
     for n in 4 5 6; do printf '%s\tnull\t3.2.findNumber1.%s\n' "$((i++))" "$n"; printf 'started\n' > "$L/3.2.findNumber1.$n.out"; done
   } > "$L/allJobs.txt"
 
-  checkRunGrid --render --linear --no-color --no-hint --log "$L" > lo.txt 2>&1
+  CHECKRUN_LINEAR_COLS=1 COLUMNS=200 checkRunGrid --render --linear --no-color --no-hint --log "$L" > lo.txt 2>&1
   assert_contains lo.txt "showing linear view" "forced linear view is produced for a ragged run"
-  s1=$(grep -n '1\.0\.findNumber\.1'  lo.txt | head -1 | cut -d: -f1)
-  s2=$(grep -n '2\.1\.mergeNumber'    lo.txt | head -1 | cut -d: -f1)
-  s3=$(grep -n '3\.2\.findNumber1\.4' lo.txt | head -1 | cut -d: -f1)
-  if [ -n "$s1" ] && [ -n "$s2" ] && [ -n "$s3" ] && [ "$s1" -lt "$s2" ] && [ "$s2" -lt "$s3" ]; then
-    _pass "linear list is in submission order (step 1 < step 2 < step 3)"
-  else _fail "linear list is in submission order" "lines s1=$s1 s2=$s2 s3=$s3"; fi
+  s1=$(grep -n '1\.0\.findNumber\.1'  lo.txt | head -1 | cut -d: -f1)   # sample 1 (done step 1)
+  s4=$(grep -n '3\.2\.findNumber1\.4' lo.txt | head -1 | cut -d: -f1)   # sample 4 (running step 3)
+  sE=$(grep -n '2\.1\.mergeNumber'    lo.txt | head -1 | cut -d: -f1)   # experiment-level
+  # sample 1 before sample 4 (status-independent: done before running by sample order)
+  if [ -n "$s1" ] && [ -n "$s4" ] && [ "$s1" -lt "$s4" ]; then
+    _pass "linear order is status-independent (sample 1 done precedes sample 4 running)"
+  else _fail "linear order status-independent" "s1=$s1 s4=$s4"; fi
+  # experiment-level job is LAST (after the running step-3 sample block)
+  if [ -n "$sE" ] && [ -n "$s4" ] && [ "$sE" -gt "$s4" ]; then
+    _pass "experiment-level job is listed last"
+  else _fail "experiment-level job is last" "sE=$sE s4=$s4"; fi
 
-  # numbering follows submission order, and verb-forms + reversed address resolve
+  # numbering follows sample-grouped order
   chk() { local got; got="$(checkRunGrid --resolve "$1" --log "$L" 2>/dev/null)"
           [ "$got" = "$2" ] && _pass "resolve $1 -> $2" || _fail "resolve $1 -> $2" "got '$got'"; }
-  chk 1 1.0.findNumber.1          # first submitted job is #1 (was a running step-3 job before)
-  chk 4 2.1.mergeNumber
-  chk 5 3.2.findNumber1.4
-  chk 7 3.2.findNumber1.6
+  chk 1 1.0.findNumber.1          # sample 1 first
+  chk 3 1.0.findNumber.3          # sample 3 (last individual at step 1)
+  chk 4 3.2.findNumber1.4         # sample 4 begins (step-3 block), NOT the experiment job
+  chk 6 3.2.findNumber1.6         # sample 6
+  chk 7 2.1.mergeNumber           # experiment-level LAST
+  echo
+}
+
+# ===========================================================================
+_want linear_cols && {
+  echo "== checkRunGrid linear view: column packing (width fallback, never-split a sample, no overflow) =="
+  ss_new_workspace "$WORK/ui_lincols"
+  L=smartSlurmLog; mkdir -p "$L"
+  # 4 samples x 3 steps + one experiment-level job -> 5 blocks.
+  { printf 'job_id\tdepend_on\tjob_flag\n'; i=1000
+    for s in sampA sampB sampC sampD; do
+      for st in 1 2 3; do
+        nm=trim; [ "$st" = 2 ] && nm=align; [ "$st" = 3 ] && nm=dedup
+        printf '%s\tnull\t%s.0.%s.%s\n' "$((i++))" "$st" "$nm" "$s"; : > "$L/$st.0.$nm.$s.success"
+      done
+    done
+    printf '%s\tnull\t4.3.summary\n' "$((i++))"; : > "$L/4.3.summary.success"
+  } > "$L/allJobs.txt"
+  total=13
+
+  # WIDE terminal, 2 columns requested -> 2 columns actually used (a physical line
+  # carrying two job numbers proves it).
+  CHECKRUN_LINEAR_COLS=2 COLUMNS=200 checkRunGrid --render --linear --no-color --no-hint --log "$L" > w.txt 2>&1
+  if grep -qE '^[[:space:]]+[0-9]+[[:space:]]+\S[[:space:]]+\S+[[:space:]]+[0-9]+[[:space:]]+\S[[:space:]]+\S+' w.txt; then
+    _pass "wide terminal packs the linear view into 2 columns"
+  else _fail "wide terminal does not use 2 columns"; fi
+
+  # NARROW terminal -> falls back to 1 column.
+  CHECKRUN_LINEAR_COLS=2 COLUMNS=40 checkRunGrid --render --linear --no-color --no-hint --log "$L" > n.txt 2>&1
+  if grep -qE '^[[:space:]]+[0-9]+[[:space:]]+\S[[:space:]]+\S+[[:space:]]+[0-9]+[[:space:]]+\S' n.txt; then
+    _fail "narrow terminal still used 2 columns"
+  else _pass "narrow terminal falls back to 1 column"; fi
+  # no linear GRID line (job rows / headers -- all ASCII here; NOT dividers or the
+  # shared legend) exceeds the 40-col width. Byte length == visible for ASCII lines.
+  overflow=$(LC_ALL=C awk '/^(Legend|This run|Status|Found)/{next} /^$/{next} /[^ -~]/{next} {if(length($0)>40)c++} END{print c+0}' n.txt)
+  [ "${overflow:-1}" = 0 ] && _pass "narrow: no linear grid line overflows the terminal width" \
+                           || _fail "narrow: a linear grid line overflows" "lines over 40: $overflow"
+
+  # never split a sample across columns (debug hook: each sample -> exactly one col)
+  CHECKRUN_LINEAR_COLS=2 COLUMNS=200 CHECKRUN_LINEAR_DEBUG=1 checkRunGrid --render --linear --no-color --no-hint --log "$L" >/dev/null 2>d.txt
+  dup=$(grep '^#blk' d.txt | sed -E 's/.*sample=//' | sort | uniq -d | wc -l)
+  [ "$dup" = 0 ] && _pass "no sample block is split across two columns" \
+                 || _fail "a sample block spans two columns" "dup=$dup"
+
+  # experiment-level job carries the LAST number (packed after all sample blocks)
+  lastflag="$(checkRunGrid --resolve "$total" --log "$L" 2>/dev/null)"
+  [ "$lastflag" = "4.3.summary" ] && _pass "experiment-level job carries the last number" \
+                                  || _fail "experiment-level job is not last" "got '$lastflag'"
   echo
 }
 
