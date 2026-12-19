@@ -440,6 +440,17 @@ while IFS='|' read -r flag step name sample fan st dep; do
       [[ "$d" =~ ^[0-9]+$ ]] || continue
       case "${ST_BY_ID[$d]:-}" in error|unknown|orphan) st=orphan;; esac
     done
+    # Multi-level cascade: a job blocked only through an already-orphaned
+    # intermediate (not a directly-errored dep) must itself read as orphaned,
+    # not "pending" (which falsely implies it will still run). allJobs.txt is
+    # topologically ordered (every dependency id < the job id, so it appears on
+    # an earlier row), so recording this job's taint under its OWN id here lets
+    # every downstream row see it within this same single pass -- no extra pass,
+    # no restat/grep, no added latency.
+    if [ "$st" = orphan ]; then
+      _oid="${ID_OF[$flag]:-}"
+      [ -n "$_oid" ] && ST_BY_ID["$_oid"]=orphan
+    fi
   fi
   neworows+="$flag|$step|$name|$sample|$fan|$st|$dep"$'\n'
 done <<<"$jobrows"

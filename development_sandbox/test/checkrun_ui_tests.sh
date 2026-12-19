@@ -309,6 +309,51 @@ _want collapsed && {
 }
 
 # ===========================================================================
+_want orphan_cascade && {
+  echo "== checkRunGrid engine: MULTI-LEVEL orphan cascade across a shifting-group aggregation chain =="
+  ss_new_workspace "$WORK/ui_orphan_cascade"
+  L=smartSlurmLog; mkdir -p "$L"
+  # ChIP-seq's deep experiment-level aggregation: a per-LIBRARY step errors, and
+  # the experiment aggregators chain off each other (stats_agg -> multiqc_agg ->
+  # cleanup). A job blocked ONLY through an already-orphaned intermediate (not a
+  # directly-errored dep) must itself read as orphaned, not "pending" -- "pending"
+  # falsely implies it will still run. The orphan pass resolves this in ONE pass
+  # because allJobs.txt is topologically ordered (every dep id < job id). A
+  # SIBLING aggregator whose deps all finished must stay pending: the cascade is
+  # precise, it must not over-orphan.
+  #   2001 bam(lib)      error          (upstream per-library step)
+  #   2002 stats_agg  <- 2001  orphan   (direct child of the error)
+  #   2003 multiqc_agg <- 2002  orphan  (grandchild -- THE FIX: was shown pending)
+  #   2004 cleanup     <- 2003  orphan  (great-grandchild -- cascade goes deep)
+  #   2005 metaplots(lib) done
+  #   2006 metaplot_agg<- 2005  pending (precision: deps done -> must NOT orphan)
+  { printf 'job_id\tdepend_on\tjob_flag\n'
+    printf '2001\tnull\t7.5.bam.H3K4me3_rep1\n';   : > "$L/7.5.bam.H3K4me3_rep1.failed"; printf 'body\n' > "$L/7.5.bam.H3K4me3_rep1.out"
+    printf '2002\t2001\t14.7.stats_agg\n'
+    printf '2003\t2002\t18.14.multiqc_agg\n'
+    printf '2004\t2003\t19.18.cleanup\n'
+    printf '2005\tnull\t10.8.metaplots.H3K4me3_rep1\n'; : > "$L/10.8.metaplots.H3K4me3_rep1.success"
+    printf '2006\t2005\t15.10.metaplot_agg\n'
+  } > "$L/allJobs.txt"
+
+  checkRunGrid --render --no-color --no-hint --log "$L" > orph.txt 2>&1
+  orphan_n="$(grep -oE '[0-9]+ orphaned' orph.txt | grep -oE '^[0-9]+' | head -1)"; : "${orphan_n:=0}"
+  pending_n="$(grep -oE '[0-9]+ pending'  orph.txt | grep -oE '^[0-9]+' | head -1)"; : "${pending_n:=0}"
+  # Red-without-fix: the unmodified single-pass orphan logic taints only the
+  # DIRECT child (2002), so it reports 1 orphaned / 3 pending. The fix cascades
+  # through 2002 -> 2003 -> 2004, giving 3 orphaned / 1 pending.
+  [ "$orphan_n" = 3 ] && _pass "deep cascade: 3 jobs orphaned (stats_agg, multiqc_agg, cleanup)" \
+                      || _fail "deep cascade: 3 jobs orphaned (stats_agg, multiqc_agg, cleanup)" "got orphaned=$orphan_n"
+  [ "$pending_n" = 1 ] && _pass "precision: exactly 1 job pending (metaplot_agg, whose deps are done)" \
+                       || _fail "precision: exactly 1 job pending (metaplot_agg, whose deps are done)" "got pending=$pending_n"
+  # the error itself and the done job are unaffected
+  assert_contains orph.txt "1 error" "upstream error still counted once"
+  # render still succeeds (addressing intact: every job remains reachable)
+  if grep -q 'Found 6 jobs' orph.txt; then _pass "all 6 jobs present/addressable"; else _fail "all 6 jobs present/addressable"; fi
+  echo
+}
+
+# ===========================================================================
 _want linear_hint && {
   echo "== checkRun controller (pty): command hint matches the view (numbers in linear, b2 in grid) =="
   if command -v python3 >/dev/null 2>&1; then
