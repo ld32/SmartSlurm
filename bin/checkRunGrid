@@ -821,6 +821,7 @@ render_linear() {
     local termw; termw="${COLUMNS:-$(tput cols 2>/dev/null || echo 100)}"
     [ -z "$termw" ] && termw=100
     local gutter=2 desired="${CHECKRUN_LINEAR_COLS:-2}"
+    [[ $desired =~ ^[0-9]+$ ]] || desired=2   # non-numeric CHECKRUN_LINEAR_COLS -> default (else set -u aborts the arithmetic below)
     [ "$desired" -gt 4 ] && desired=4; [ "$desired" -lt 1 ] && desired=1
     local fit=1; [ "$cw" -gt 0 ] && fit=$(( (termw + gutter) / (cw + gutter) ))
     [ "$fit" -lt 1 ] && fit=1

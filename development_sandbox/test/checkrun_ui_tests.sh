@@ -248,6 +248,16 @@ _want linear_cols && {
   lastflag="$(checkRunGrid --resolve "$total" --log "$L" 2>/dev/null)"
   [ "$lastflag" = "4.3.summary" ] && _pass "experiment-level job carries the last number" \
                                   || _fail "experiment-level job is not last" "got '$lastflag'"
+
+  # a NON-NUMERIC CHECKRUN_LINEAR_COLS must not abort the render: the arithmetic
+  # column-packing runs under `set -u`, so an unvalidated value (e.g. "abc") used to
+  # crash with an unbound-variable error and print only the status header. It must
+  # now fall back to the default and still render the full job list.
+  CHECKRUN_LINEAR_COLS=abc COLUMNS=200 checkRunGrid --render --linear --no-color --no-hint --log "$L" > bad.txt 2>&1
+  badrc=$?
+  { [ "$badrc" = 0 ] && grep -q 'sampA' bad.txt; } \
+    && _pass "non-numeric CHECKRUN_LINEAR_COLS renders (rc 0, job list intact)" \
+    || _fail "non-numeric CHECKRUN_LINEAR_COLS aborted or truncated the render" "rc=$badrc"
   echo
 }
 
