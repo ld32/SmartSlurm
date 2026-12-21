@@ -34,7 +34,7 @@ setup_rc_block activate_path activate_prompt deactivate_surgical conda_coexist \
 uninstall_precise unexport_deprecated \
 firstpass_fullpath extrapolate_linear extrapolate_superlinear extrapolate_lowdata \
 resubmit_convergence manual_resubmit_sequence \
-efficiency_file checkrun_efficiency email_consolidation email_modes mode_run lint_no_mutate fitqc migrate_v1 jr_drift_guard cross_pipeline legacy_pooling"
+efficiency_file checkrun_efficiency email_consolidation email_modes mode_run lint_no_mutate fitqc migrate_v1 review_jobrecords jr_drift_guard cross_pipeline legacy_pooling"
 
 # Named groups: a convenience alias that expands to a block list, so related
 # blocks that do NOT share a common name substring can be run in one go (e.g.
@@ -134,6 +134,7 @@ ss_purpose() {
     lint_no_mutate)     echo "a --lint must leave the jobRecord store byte-unchanged in EVERY ordering vs --mode/--dry-run (adversary finding: --lint --mode run desynced LINT_MODE from RUN_MODE and silently migrated a v1 store behind a read-only lint); guard runs 6 orderings against a real v1 store";;
     email_consolidation) echo "cleanUp sends consolidated TEXT-ONLY mail (no pngs): per-sample break/complete alerts + one per-run efficiency email; no per-job spam, no hard-coded dev recipient";;
     migrate_v1)         echo "jobRecords v1->v2 auto-migration: headerless/20-col/21-col legacy, MIXED, both HYBRID orderings (v1 appended under a v2 header) and headerless-v2 stores migrate with zero loss + backup, survive the real cleanUp prune (no self-destruct), jobRecordsRepair diverts only junk; plus a property/fuzz + concurrency harness over randomized shapes (the ld32 data-loss regression)";;
+    review_jobrecords)  echo "reviewJobRecords.py (offline Python reviewer) reads the v2 18-col store BY NAME: its AI-prompt formatter binds every field from the right v2 column (ref/isoDate/memAllocated/...) instead of stale v1 positional row[int] access (which KeyError-crashed the AI path); a v2 store is accepted and a v1 store is refused with the jobRecordsRepair.sh pointer";;
     jr_drift_guard)     echo "Schema-drift guard: no SmartSlurm tool (outside the jobRecordSchema.sh API + jobRecordsRepair) writes a jobRecord header literal, redirects to a store, or reads it by raw column number -- so the 18-vs-21-col drift and raw-append hybrid cannot reappear";;
     cross_pipeline)     echo "Cross-pipeline isolation (grouping key = pipeline/step/ref): a colliding (inputSize,memUsed) row in another pipeline is NOT deduped away; a fail-prune in one pipeline does NOT delete another's COMPLETED history (and still prunes its own); standalone unknown never pools into/broadens a pipeline fit -- the ld32 cross-pipeline data-loss regression";;
     legacy_pooling)     echo "Standalone ssbatch estimation uses migrated jR1 (legacy) history: a pipeline=unknown job pools the {unknown, legacy} bucket (legacy grouped by step/ref as before the pipeline column), so old history still sizes jobs; unknown still never pools a NAMED pipeline; a fresh named pipeline still bootstraps from legacy -- the ld32 standalone-legacy regression";;
@@ -3611,6 +3612,63 @@ _want migrate_v1 && {
                    || _fail "pplname/headerless: both rows preserved" "survivors=$dat"
 
   unset -f jrver jrmig jremit jrrec v1row21 v1row20 v2row prunesim ppl
+  fi
+  echo
+}
+
+# ===========================================================================
+# reviewJobRecords.py (the offline Python review tool) must read the v2 18-col store
+# BY NAME. Its AI-prompt builder was left on stale v1 POSITIONAL access (`row[int]`
+# into a DictReader dict -> KeyError, which its `except IndexError` never caught ->
+# crash on the AI path). This block probes the now-pure `_format_record_for_ai` to
+# prove every field binds from the v2 column it should (ref/isoDate/memAllocated/...),
+# and checks the tool accepts a v2 store and refuses a v1 one with the repair pointer.
+_want review_jobrecords && {
+  _begin review_jobrecords
+  ss_new_workspace "$WORK/review_jobrecords"
+  RJR="$SMARTSLURM_ROOT/bin/reviewJobRecords.py"
+  if ! command -v python3 >/dev/null 2>&1; then
+    _pass "(skip) python3 absent — cannot exercise reviewJobRecords.py"
+  elif [ ! -r "$RJR" ]; then
+    _pass "(skip) reviewJobRecords.py absent on this base"
+  else
+    hdr="pipeline,step,ref,sample,jobID,inputSize,memUsed,memAllocated,timeUsed,timeAllocated,cores,status,user,node,epoch,isoDate,flag,notes"
+    { echo "$hdr"; echo "proseq,align,hg38,S1,12345,1073741824,4096,8192,95,120,4,COMPLETED,tester,node07,1735700000,2026-01-01,-,n"; } > v2.txt
+    { echo "1jobID,program,inputSize,memReserved,memUsed,timeReserved,timeUsed,status,reference,cores,date"; \
+      echo "1,proseq,1073741824,8192,4096,120,95,COMPLETED,hg38,4,2026-01-01"; } > v1.txt
+
+    # (1) the AI-prompt formatter binds v2 columns BY NAME (old code: KeyError crash)
+    cat > fmt_probe.py <<'PY'
+import sys, importlib.util
+fixture, modpath = sys.argv[1], sys.argv[2]
+sys.argv = [modpath, fixture]           # module top-level reads argv[1] as its store
+spec = importlib.util.spec_from_file_location("rjr", modpath)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+cols = "pipeline step ref sample jobID inputSize memUsed memAllocated timeUsed timeAllocated cores status user node epoch isoDate flag notes".split()
+vals = "proseq align hg38 S1 12345 1073741824 4096 8192 95 120 4 COMPLETED tester node07 1735700000 2026-01-01 - n".split()
+out = m._format_record_for_ai(3, dict(zip(cols, vals)))
+need = ["jobId=12345","inputSize=1073741824","memReserved=8192M","memUsed=4096M",
+        "timeReserved=120min","timeUsed=95min","status=COMPLETED","reference=hg38","cores=4","date=2026-01-01"]
+miss = [s for s in need if s not in out]
+if miss or "?" in out:
+    sys.stderr.write("BAD out=%r missing=%r\n" % (out, miss)); sys.exit(1)
+# a missing column must degrade to '?' (never crash)
+if "?" not in m._format_record_for_ai(0, {"jobID":"9"}):
+    sys.stderr.write("missing-column did not degrade to '?'\n"); sys.exit(1)
+sys.exit(0)
+PY
+    if timeout 30 python3 -I fmt_probe.py v2.txt "$RJR" 2>probe.err; then
+      _pass "AI-prompt formatter binds every v2 column by name (ref/isoDate/memAllocated/...)"
+    else
+      _fail "AI-prompt formatter v2 binding (positional/KeyError drift)" "$(head -3 probe.err)"
+    fi
+
+    # (2) a v2 store is accepted (not refused as non-v2)
+    printf 'q\n' | timeout 30 python3 -I "$RJR" v2.txt >v2run.out 2>&1 || true
+    assert_lacks v2run.out "not in the v2 schema" "v2 store accepted (not wrongly refused)"
+    # (3) a v1 store is refused with the repair pointer
+    printf 'q\n' | timeout 30 python3 -I "$RJR" v1.txt >v1run.out 2>&1 || true
+    assert_contains v1run.out "jobRecordsRepair.sh" "v1 store refused with the repair pointer"
   fi
   echo
 }

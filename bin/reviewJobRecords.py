@@ -261,6 +261,21 @@ def show_plot_and_table(all_rows, label, deleted=None):
 
 # ── AI review ──────────────────────────────────────────────────────────────────
 
+def _format_record_for_ai(i, row):
+    """One job record as a flat 'index=.. key=val ..' line for the AI prompt.
+    v2 schema: every field is addressed by column NAME (a DictReader row is a dict
+    keyed by name, not position), so a renamed/absent column renders '?' instead of
+    crashing. Labels (memReserved/timeReserved/reference/date) are what the AI reads;
+    the values come from the v2 columns memAllocated/timeAllocated/ref/isoDate."""
+    g = lambda k: "?" if row.get(k) in (None, "") else row.get(k)
+    return (
+        f"index={i} jobId={g('jobID')} inputSize={g('inputSize')} "
+        f"memReserved={g('memAllocated')}M memUsed={g('memUsed')}M "
+        f"timeReserved={g('timeAllocated')}min timeUsed={g('timeUsed')}min "
+        f"status={g('status')} reference={g('ref')} cores={g('cores')} date={g('isoDate')}"
+    )
+
+
 def ai_review_records(all_rows, program_name, deleted=None):
     """Ask AI to spot outliers and trends in the records shown, and to name the
     indices worth deleting. Prints the answer; never raises and never changes
@@ -277,18 +292,7 @@ def ai_review_records(all_rows, program_name, deleted=None):
         print("\n  Nothing left to review.\n")
         return
 
-    lines = []
-    for i, row in kept:
-        def col(n):
-            try:
-                return row[n]
-            except IndexError:
-                return "?"
-        lines.append(
-            f"index={i} jobId={col(0)} inputSize={col(1)} memReserved={col(4)}M "
-            f"memUsed={col(6)}M timeReserved={col(5)}min timeUsed={col(7)}min "
-            f"status={col(8)} reference={col(12)} cores={col(14)} date={col(19)}"
-        )
+    lines = [_format_record_for_ai(i, row) for i, row in kept]
 
     prompt = "\n".join([
         "These are historical Slurm job records that SmartSlurm uses to predict how much "
