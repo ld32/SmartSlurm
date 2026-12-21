@@ -500,60 +500,69 @@ resAjust="#Depend on: $depsID\n"
         fi
     fi
 
+    # --- Re-run while other jobs are still in flight (keep-running path) -----------
+    # keepRunningJobs.txt lists the ids squeue reported as pending/running when this
+    # re-run started. Decide per (sample,step): KEEP an unaffected or still-self-healing
+    # flyer, else PREEMPT (cancel by id AND by name) and resubmit fresh. A manual re-run
+    # takes priority, but we never leave two live copies of the same flag, never clobber
+    # an unrelated flyer, and never clobber a still-auto-requeuing job without asking.
+    # Downstream deps are re-wired by the driver's fresh id passing plus the
+    # <oldId>.resubmitted markers written here -- the old stale-id `scontrol requeue /
+    # update dependency` splice (the orphan + duplicate source) is deliberately gone.
     if [ -f $smartSlurmLogDir/keepRunningJobs.txt ]; then
-        #echoerr $flag
-        # check the third column for the job name, then find the the job id in column 1
-        out=`cat $smartSlurmLogDir/allJobs.txt | awk '{if ($3 ~ /'"$flag/"') print $1, $2;}' | tail -n 1`
+        _ssPreempt() {   # <reason>: cancel any live instance of $flag, by id AND by name
+            echoerr "Re-run: preempting in-flight $flag (job ${id:-?}) [$1] and resubmitting."
+            [ -n "${id:-}" ] && [[ "$id" =~ ^[0-9]+$ ]] && scancel "$id" 2>/dev/null
+            scancel --name="$flag" --user="$USER" 2>/dev/null
+        }
+        out=`awk -v f="$flag" '$3==f{print $1, $2}' $smartSlurmLogDir/allJobs.txt | tail -n 1`
         id=${out%% *}; de=${out##* }
-
-        # this job was submitted earlier
         if [ ! -z "$id" ]; then
+            flying=""; grep -qE "^$id( |\$)" $smartSlurmLogDir/keepRunningJobs.txt 2>/dev/null && flying=y
+            upstreamResubmitted=""
+            if [ -n "$de" ] && [ "$de" != null ]; then
+                for t in ${de//:/ }; do [ -f "$smartSlurmLogDir/$t.resubmitted" ] && upstreamResubmitted=y; done
+            fi
+            # "failed before?" — the driver preamble wipes the per-run *requeued* markers,
+            # but the OOM/OOT adjust file (and any plain .failed) survive, so use those.
+            failHist=""; { [ -f "$smartSlurmLogDir/$flag.adjust" ] || ls $smartSlurmLogDir/$flag.failed* >/dev/null 2>&1; } && failHist=y
 
-            # this job still running or pending
-            # todo: need troubleshoot this part. If dependency condition changed, need resubmit the job
-            if grep ^$id $smartSlurmLogDir/keepRunningJobs.txt 1>/dev/null; then
-
-                # check if upsteam job is resubmitted
-                upstreamResubmitted=""
-                if [[ $de != null ]]; then
-                    if [[ $de == ${de/:/} ]]; then
-                        [ -f $smartSlurmLogDir/${de/:/}.resubmitted ] && upstreamResubmitted=y
-                    else
-                        for t in ${de//:/ }; do
-                            [ -f $smartSlurmLogDir/$t.resubmitted ] && upstreamResubmitted=y
-                        done
-                    fi
-                fi
-
-                # the job still running, but the dependency contidtion is change, need cancel it.
-                if [ ! -z "$upstreamResubmitted" ] || [[ "$de" != "$depsID" ]]; then
-                    echoerr "Running job job is cancelled: $id" && scancel $id
+            _ssDecision=resubmit; _ssReason="re-run"
+            if [ -n "$flying" ]; then
+                if   [ -n "$upstreamResubmitted" ]; then _ssDecision=resubmit; _ssReason="upstream re-run"
+                elif [ -z "$failHist" ];            then _ssDecision=keep          # healthy unaffected flyer
                 else
-
-                    echoerr This job still running $id
-                    echo $id
-                    exit
+                    # flying AND failed before: it may still finish / auto-resubmit. Don't
+                    # clobber it silently -- honor the override, else warn + ask on the tty;
+                    # non-interactive default is to let it ride (safer: auto-requeue handles it).
+                    case "${smartSlurmPreempt:-}" in
+                        yes|y|1)     _ssDecision=resubmit; _ssReason="manual preempt (chosen)" ;;
+                        no|n|ride|0) _ssDecision=keep ;;
+                        *) echoerr ""
+                           echoerr "!!! $flag is still running (job $id) after an earlier failure;"
+                           echoerr "    it may still finish, or auto-resubmit with more time/mem."
+                           echoerr "y:      preempt it now and re-run this step immediately"
+                           echoerr "Enter:  let it ride (keep the running job; auto-resubmit handles it)"
+                           _x=""; read -r _x </dev/tty 2>/dev/null && echoerr "You typed: \"$_x\""
+                           if [[ "$_x" == y* ]]; then _ssDecision=resubmit; _ssReason="manual preempt (chosen)"; else _ssDecision=keep; fi ;;
+                    esac
                 fi
-            else
-                if [ -z "$deps" ]; then
-                    depsR=""   
-                else
-                    depsR="dependency=$deps"
-                fi
+            fi
 
-                scontrol requeue $id
-
-                touch $smartSlurmLogDir/$id.resubmitted
-
-                [ ! -z "$depsR" ] && scontrol update job=$id $depsR && scontrol hold $id 
-                echo "Resubmit#$id-#$de-#$flag" >> $smartSlurmLogDir/allJobs.txt
+            if [ "$_ssDecision" = keep ]; then
+                echoerr "Re-run: $flag left running (job $id), not preempted."
                 echo $id
-                #rm $smartSlurmLogDir/$flag.success 2>/dev/null
-                rm -r $smartSlurmLogDir/$flag $smartSlurmLogDir/$flag.* 2>/dev/null || : # in case user has set -e and file not exist,  we will not exit
                 exit
             fi
+            # resubmit: preempt any live copy, record the id change so downstream re-wires,
+            # and drop the stale allJobs.txt row so checkRun shows one cell (not '@').
+            [ -n "$flying" ] && _ssPreempt "$_ssReason"
+            touch "$smartSlurmLogDir/$id.resubmitted"
+            if [ -s $smartSlurmLogDir/allJobs.txt ]; then
+                awk -v f="$flag" '$3!=f' $smartSlurmLogDir/allJobs.txt > "$smartSlurmLogDir/.allJobs.dd.$$" \
+                  && mv "$smartSlurmLogDir/.allJobs.dd.$$" $smartSlurmLogDir/allJobs.txt
+            fi
         fi
-        #set +x
     fi
     #ls $flagDir/$flag.* 1>&2
     rm -r $smartSlurmLogDir/$flag $smartSlurmLogDir/$flag.* 2>/dev/null || : # in case user has set -e and file not exist,  we will not exit
