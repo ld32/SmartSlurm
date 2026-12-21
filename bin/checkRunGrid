@@ -76,8 +76,25 @@ if [ "$USE_COLOR" = on ]; then
   # fixed 256-palette indices (immune to the 16-color theme) for consistent punch:
   # time=cyan 45, mem=magenta 201, low-efficiency=red 196.
   C_CYAN_B=$'\033[38;5;45m'; C_MAGENTA_B=$'\033[38;5;201m'; C_RED_B=$'\033[38;5;196m'
+  # Light-gray shade for structural "n/a" cells in the collapsed grid (a step a
+  # row's tier does not run). 246 is a muted gray; the ░ fill reads as "doesn't
+  # apply" without competing with the status glyphs. Tunable via CHECKRUN_NA_COLOR.
+  C_NA=$'\033[38;5;'"${CHECKRUN_NA_COLOR:-246}"'m'
 else C_GREEN=; C_RED=; C_YEL=; C_GREY=; C_ORANGE=; C_CYAN=; C_MAGENTA=; C_BOLD=; C_OFF=
-  C_CYAN_B=; C_MAGENTA_B=; C_RED_B=; fi
+  C_CYAN_B=; C_MAGENTA_B=; C_RED_B=; C_NA=; fi
+
+# Cell glyphs that must be distinguishable at a glance. pending is an EM DASH
+# (—), never a hyphen, so a waiting step is never mistaken for the n/a shade.
+# Under a non-UTF-8 locale the multibyte glyphs would render as mojibake, so fall
+# back to ASCII. GL_PEND is the single pending mark; NA_CH is the shade unit that
+# the collapsed renderer repeats across a column's width.
+# The tool already prints box-drawing (┌│└) and ✓/✗ unconditionally, so assume a
+# UTF-8-capable terminal UNLESS the locale is explicitly the C/POSIX 8-bit one.
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  [Cc]|[Pp][Oo][Ss][Ii][Xx]|[Cc].[!Uu]*) _SS_UTF8=0;;
+  *) _SS_UTF8=1;;
+esac
+if [ "$_SS_UTF8" = 1 ]; then GL_PEND='—'; NA_CH='░'; else GL_PEND='-'; NA_CH='.'; fi
 
 # _sample_labels : given the SAMPLES[] array, set TRUNC[] (parallel), plus SPFX
 # and SSFX (the stripped common prefix/suffix). General, assumption-free: strip
@@ -423,10 +440,82 @@ while IFS='|' read -r flag step name sample fan st dep; do
       [[ "$d" =~ ^[0-9]+$ ]] || continue
       case "${ST_BY_ID[$d]:-}" in error|unknown|orphan) st=orphan;; esac
     done
+    # Multi-level cascade: a job blocked only through an already-orphaned
+    # intermediate (not a directly-errored dep) must itself read as orphaned,
+    # not "pending" (which falsely implies it will still run). allJobs.txt is
+    # topologically ordered (every dependency id < the job id, so it appears on
+    # an earlier row), so recording this job's taint under its OWN id here lets
+    # every downstream row see it within this same single pass -- no extra pass,
+    # no restat/grep, no added latency.
+    if [ "$st" = orphan ]; then
+      _oid="${ID_OF[$flag]:-}"
+      [ -n "$_oid" ] && ST_BY_ID["$_oid"]=orphan
+    fi
   fi
   neworows+="$flag|$step|$name|$sample|$fan|$st|$dep"$'\n'
 done <<<"$jobrows"
 jobrows="${neworows%$'\n'}"
+
+# ---- decide grid vs collapsed-grid vs linear ----
+# Computed HERE (right after jobrows) rather than just before the render, so the
+# address resolver -- which runs earlier, in the ADDR block below, and must agree
+# with whatever the render draws -- can see $MODE. Three outcomes, in order of
+# preference:
+#   grid      a CLEAN single sample x step grid (one coherent sample axis) --
+#             the original render_grid (step names in the header, experiment
+#             steps in their own section). Unchanged.
+#   collapsed a ragged run (a step re-groups samples onto a different axis, e.g.
+#             per-library mapping then per-antibody peaks) that today fell to
+#             linear. All distinct sample tokens become rows, grouped into tiers
+#             (individual / group / experiment), every step is a column, and a
+#             cell a row's tier does not run is drawn as a light-gray n/a fill.
+#             Gated by a row/column budget so a pathological many-disjoint-axis
+#             run does not become a mostly-empty wall -- it falls through to:
+#   linear    everything else (and FORCE_LINEAR).
+# "clean" keeps the ORIGINAL coherence test, so a run that grids cleanly today
+# still takes the identical named-header path (zero change). Only clean==0 runs,
+# which used to go linear, are considered for the collapsed grid.
+GRID_ROWCAP="${CHECKRUN_GRID_ROWCAP:-60}"   # max rows before collapsed -> linear
+GRID_COLCAP="${CHECKRUN_GRID_COLCAP:-40}"   # max step columns likewise
+read -r MODE SAMPLES_CSV STEPS_CSV EXP_CSV <<<"$(
+  echo "$jobrows" | awk -F'|' -v rowcap="$GRID_ROWCAP" -v colcap="$GRID_COLCAP" '
+    { step=$2; name=$3; sample=$4
+      stepname[step]=name
+      if (sample=="") { expstep[step]=1; haveexp=1 }
+      else { persample[step]=1; samp[sample]=1; stepsamp[step","sample]=1 }
+      steps[step]=1
+    }
+    END{
+      # ambiguous step (both per-sample and experiment-level)?
+      amb=0; for(s in persample) if(s in expstep) amb=1
+      # ordered steps (numeric)
+      ns=0; for(s in steps) ord[ns++]=s
+      for(i=0;i<ns;i++)for(j=i+1;j<ns;j++)if(ord[i]+0>ord[j]+0){t=ord[i];ord[i]=ord[j];ord[j]=t}
+      # sample list (numeric-aware sort)
+      nsamp=0; for(x in samp) sl[nsamp++]=x
+      for(i=0;i<nsamp;i++)for(j=i+1;j<nsamp;j++)if(sl[i]+0>sl[j]+0){t=sl[i];sl[i]=sl[j];sl[j]=t}
+      # first per-sample step
+      firstps=""; for(i=0;i<ns;i++){ if(ord[i] in persample){firstps=ord[i];break} }
+      # coherence: every per-sample step shares >=1 sample with firstps
+      coherent=1
+      for(i=0;i<ns;i++){ s=ord[i]; if(!(s in persample))continue; ov=0;
+        for(k=0;k<nsamp;k++){ if((firstps","sl[k]) in stepsamp && (s","sl[k]) in stepsamp) ov=1 }
+        if(!ov) coherent=0
+      }
+      clean=(amb==0 && coherent==1 && firstps!="" && nsamp>0) ? 1 : 0
+      # collapsed budget: rows = all sample tokens + (1 experiment row if any);
+      # cols = all steps. Refuse (-> linear) if either blows the cap, which is
+      # what keeps a degenerate many-disjoint-axis run from a sparse wall.
+      ncols=ns; nrows=nsamp + (haveexp?1:0)
+      collapsible=(amb==0 && firstps!="" && nsamp>0 && nrows<=rowcap+0 && ncols<=colcap+0) ? 1 : 0
+      mode=(clean? "grid" : (collapsible? "collapsed" : "linear"))
+      # CSVs for the original named render_grid path (grid mode only)
+      sc=""; for(k=0;k<nsamp;k++) sc=sc (sc==""?"":",") sl[k]
+      pc=""; for(i=0;i<ns;i++){ if(ord[i] in persample) pc=pc (pc==""?"":",") ord[i]":"stepname[ord[i]] }
+      ec=""; for(i=0;i<ns;i++){ if(ord[i] in expstep)   ec=ec (ec==""?"":",") ord[i]":"stepname[ord[i]] }
+      print mode, (sc==""?"-":sc), (pc==""?"-":pc), (ec==""?"-":ec)
+    }'
+)"
 
 # ---- list-unknown mode: the vanished jobs checkRun's reconcile resolves --------
 # Emit flags classified "unknown" (started, gone from a fresh squeue, no terminal
@@ -447,26 +536,75 @@ fi
 # ---- linear ordering: the ONE source of truth ------------------------------
 # Both the linear render (render_linear) and the plain-integer address resolver
 # derive their numbering from this exact sequence, so the number a user sees in
-# the linear view always resolves to the same job.  Order is SUBMISSION order
-# (allJobs.txt / jobrows order: step 1 jobs above step 2 above step 3, as the
-# user submitted them) -- NOT grouped by status, which reordered the list
-# confusingly (a running step 3 floating above a done step 1).  Status stays
-# visible via each row's glyph.  Every row is included (orphans too), so no job
-# is unaddressable.  Change the order in exactly one place: here.
-linear_flags() {   # emit flags in submission order, one per line (1-based)
-  echo "$jobrows" | awk -F'|' '$1!=""{print $1}'
+# the linear view always resolves to the same job.  Change the order in exactly
+# one place: here.
+#
+# Order is SAMPLE-GROUPED (sample-major): each sample's jobs form one contiguous
+# block -- samples in version-sort order (the same order the grid lists rows),
+# steps ascending within a sample -- and the experiment-level jobs (empty sample)
+# come LAST as a final block.  This is what lets render_linear draw one clean
+# block per sample with a divider between them, and it is stable and status-
+# INDEPENDENT: nothing floats by status (the old status-grouped order let a
+# running step-3 job float above a done step-1 job, which was confusing).  Every
+# row is included (orphans too), so no job is unaddressable.
+linear_flags() {   # emit flags in sample-grouped order, one per line (1-based)
+  # Sort key: class (0=per-sample, 1=experiment-level -> last) | sample (-V) |
+  # step (-n) | flag (-V, deterministic fanout tie-break).  Flags carry no tab,
+  # so the tab-delimited key and `cut` are safe.  Per-key V/n modifiers are used
+  # elsewhere in this file (_collapsed_rows), so this is portable here.
+  echo "$jobrows" | awk -F'|' '
+    $1==""{next}
+    { cls=($4==""?1:0); samp=($4==""?"":$4)
+      printf "%d\t%s\t%d\t%s\n", cls, samp, $2, $1 }' \
+  | sort -t$'\t' -k1,1n -k2,2V -k3,3n -k4,4V \
+  | cut -f4
 }
 
 # _resolve_row ROWLETTERS STEP -> echo the per-sample flag(s) for that grid cell.
 # ROWLETTERS is base-26 over the sorted sample list (a=1st sample, ...). Echoes
 # nothing (and returns 1) if there is no such row.
+#
+# _collapsed_rows : the ONE source of truth for the collapsed grid's row order,
+# shared by render_collapsed and _resolve_row so a letter always maps to the same
+# row. Emits, in display order, one line per row:  tier<TAB>rowkey<TAB>label
+#   tier 1  individual sample  (a sample present at the first per-sample step)
+#   tier 2  group             (a sample token that re-groups -- not at that step)
+#   tier 3  experiment-level   (rowkey empty; the cross-sample single jobs)
+# Within a tier, rows are -V sorted (same convention as the clean grid), so the
+# ordering is deterministic and matches the render.
+# Fields are joined with US (\037, unit separator), NOT a tab: a tab is IFS
+# whitespace, so `read` would collapse the experiment row's EMPTY rowkey field
+# and mis-key it. US never appears in a flag/sample token, and is not IFS
+# whitespace, so empty fields survive both `read` and `cut`.
+_collapsed_rows() {
+  echo "$jobrows" | awk -F'|' '
+    $4!=""{ s=$4; st=$2+0; samp[s]=1; ss[st SUBSEP s]=1
+            if(!seenmin || st<minstep){minstep=st; seenmin=1} }
+    $4==""{ haveexp=1 }
+    END{
+      for(s in samp){ tier=((minstep SUBSEP s) in ss)?1:2; printf "%d\037%s\037%s\n", tier, s, s }
+      if(haveexp) printf "3\037\037experiment-level\n"
+    }' | sort -t$'\037' -k1,1n -k2,2V
+}
 _resolve_row() {
-  local rowletters="${1,,}" step="$2" samples idx=0 i n c sample
-  samples="$(echo "$jobrows" | awk -F'|' '$4!=""{print $4}' | sort -u -V 2>/dev/null)"
+  local rowletters="${1,,}" step="$2" idx=0 i n c sample
   n=${#rowletters}
   for ((i=0;i<n;i++)); do c="${rowletters:$i:1}"; idx=$(( idx*26 + ($(printf '%d' "'$c") - 96) )); done
-  sample="$(echo "$samples" | sed -n "${idx}p")"
-  [ -z "$sample" ] && return 1
+  if [ "${MODE:-}" = collapsed ]; then
+    # collapsed grid: rows are the tiered list (individual / group / experiment),
+    # the SAME order render_collapsed draws. An experiment row has an EMPTY
+    # rowkey, which is a valid selection ($4==""), so validity is decided by the
+    # idx BOUND, not by emptiness.
+    local rows nrows
+    rows="$(_collapsed_rows)"; nrows=$(printf '%s\n' "$rows" | grep -c .)
+    { [ "$idx" -lt 1 ] || [ "$idx" -gt "$nrows" ]; } && return 1
+    sample="$(printf '%s\n' "$rows" | sed -n "${idx}p" | cut -d$'\037' -f2)"
+  else
+    local samples
+    samples="$(echo "$jobrows" | awk -F'|' '$4!=""{print $4}' | sort -u -V 2>/dev/null)"
+    sample="$(echo "$samples" | sed -n "${idx}p")"
+    [ -z "$sample" ] && return 1
+  fi
   echo "$jobrows" | awk -F'|' -v s="$sample" -v st="$step" '$4==s && $2==st {print $1}'
 }
 
@@ -486,13 +624,29 @@ if [ -n "$ADDR" ]; then
     # plain integer -> the Nth job in linear-view order. This is how non-grid
     # (linear) pipelines are addressed, and it stays valid in grid mode too.
     resolved="$(linear_flags | sed -n "${ADDR}p")"
-  elif [[ "$ADDR" =~ ^[eE]([0-9]+)$ ]]; then
+  elif [[ "$ADDR" =~ ^E([0-9]+)$ ]]; then
     step="${BASH_REMATCH[1]}"
-    # experiment-level step N if such a step exists; a step is either experiment-
-    # level or per-sample (never both), so this is unambiguous. Otherwise 'e' is
-    # just row letter e (the 5th sample).
+    # uppercase E<step>: the explicit experiment-level alias (never a row letter --
+    # rows are lowercase). A step is either experiment-level or per-sample (never
+    # both), so this is unambiguous; if the step happens to be per-sample, fall back
+    # to treating it as row e (lenient legacy behavior, harmless: E is not a cell).
     resolved="$(echo "$jobrows" | awk -F'|' -v s="$step" '$4=="" && $2==s {print $1}')"
     [ -z "$resolved" ] && resolved="$(_resolve_row e "$step")"
+  elif [[ "$ADDR" =~ ^e([0-9]+)$ ]]; then
+    step="${BASH_REMATCH[1]}"
+    # lowercase e<step>: row letter e FIRST (the 5th rendered row). This matters in
+    # the COLLAPSED grid, where an individual/group row genuinely has n/a cells at
+    # experiment-level steps: those cells render as ░ and MUST resolve to nothing, or
+    # the resolver would hand back the experiment-level log for a cell the grid shows
+    # as n/a (a render/resolve disagreement -- the worst class of viewer bug: wrong
+    # log served). Only in the non-collapsed (clean) grid -- where experiment steps
+    # live in a separate section with NO per-row cell -- do we leniently accept
+    # e<step> as the experiment alias, preserving the documented "lowercase accepted"
+    # convenience without ever contradicting a rendered cell.
+    resolved="$(_resolve_row e "$step")"
+    if [ -z "$resolved" ] && [ "$MODE" != collapsed ]; then
+      resolved="$(echo "$jobrows" | awk -F'|' -v s="$step" '$4=="" && $2==s {print $1}')"
+    fi
   elif [[ "$ADDR" =~ ^([a-zA-Z]+)([0-9]+)$ ]]; then
     resolved="$(_resolve_row "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")"
   else
@@ -520,44 +674,8 @@ if [ -n "$ADDR" ]; then
   exit 0
 fi
 
-# ---- decide grid vs linear ----
-# clean grid requires: at least one per-sample step, and no step that is BOTH
-# per-sample and experiment-level, and later per-sample steps' sample sets must
-# overlap the first per-sample step's samples (else axes differ -> ragged).
-read -r CLEAN SAMPLES_CSV STEPS_CSV EXP_CSV <<<"$(
-  echo "$jobrows" | awk -F'|' '
-    { step=$2; name=$3; sample=$4
-      stepname[step]=name
-      if (sample=="") expstep[step]=1
-      else { persample[step]=1; samp[sample]=1; stepsamp[step","sample]=1 }
-      steps[step]=1
-    }
-    END{
-      # ambiguous step?
-      amb=0; for(s in persample) if(s in expstep) amb=1
-      # ordered steps
-      ns=0; for(s in steps) ord[ns++]=s
-      # sort steps numerically
-      for(i=0;i<ns;i++)for(j=i+1;j<ns;j++)if(ord[i]+0>ord[j]+0){t=ord[i];ord[i]=ord[j];ord[j]=t}
-      # sample list (numeric sort if possible)
-      nsamp=0; for(x in samp) sl[nsamp++]=x
-      for(i=0;i<nsamp;i++)for(j=i+1;j<nsamp;j++)if(sl[i]+0>sl[j]+0){t=sl[i];sl[i]=sl[j];sl[j]=t}
-      # first per-sample step
-      firstps=""; for(i=0;i<ns;i++){ if(ord[i] in persample){firstps=ord[i];break} }
-      # coherence: every per-sample step shares >=1 sample with firstps
-      coherent=1
-      for(i=0;i<ns;i++){ s=ord[i]; if(!(s in persample))continue; ov=0;
-        for(k=0;k<nsamp;k++){ if((firstps","sl[k]) in stepsamp && (s","sl[k]) in stepsamp) ov=1 }
-        if(!ov) coherent=0
-      }
-      clean=(amb==0 && coherent==1 && firstps!="" && nsamp>0) ? 1 : 0
-      # build CSVs
-      sc=""; for(k=0;k<nsamp;k++) sc=sc (sc==""?"":",") sl[k]
-      pc=""; for(i=0;i<ns;i++){ if(ord[i] in persample) pc=pc (pc==""?"":",") ord[i]":"stepname[ord[i]] }
-      ec=""; for(i=0;i<ns;i++){ if(ord[i] in expstep)   ec=ec (ec==""?"":",") ord[i]":"stepname[ord[i]] }
-      print clean, (sc==""?"-":sc), (pc==""?"-":pc), (ec==""?"-":ec)
-    }'
-)"
+# (grid/collapsed/linear decision was computed just after jobrows was built,
+#  up near the orphan pass, so the address resolver below can see $MODE too.)
 
 # status glyph+color for a single status code
 glyph() { case "$1" in
@@ -566,7 +684,7 @@ glyph() { case "$1" in
   orphan) printf '%s' "${C_RED}x${C_OFF}";;
   running) printf '%s' "${C_YEL}${C_BOLD}>${C_OFF}";;
   unknown) printf '%s' "${C_ORANGE}?${C_OFF}";;
-  pending) printf '%s' "${C_GREY}-${C_OFF}";;
+  pending) printf '%s' "${C_GREY}${GL_PEND}${C_OFF}";;
   multi) printf '%s' "${C_CYAN}@${C_OFF}";;   # colored below by aggregate
 esac; }
 
@@ -646,26 +764,151 @@ print_header() {
 print_legend() {
   echo
   printf 'Legend:  %s done  %s error  %s orphaned  %s running  %s pending  %s unknown  %s multi-job\n' \
-    "${C_GREEN}+${C_OFF}" "${C_RED}X${C_OFF}" "${C_RED}x${C_OFF}" "${C_YEL}>${C_OFF}" "${C_GREY}-${C_OFF}" "${C_ORANGE}?${C_OFF}" "${C_CYAN}@${C_OFF}"
+    "${C_GREEN}+${C_OFF}" "${C_RED}X${C_OFF}" "${C_RED}x${C_OFF}" "${C_YEL}>${C_OFF}" "${C_GREY}${GL_PEND}${C_OFF}" "${C_ORANGE}?${C_OFF}" "${C_CYAN}@${C_OFF}"
 }
 
 # ================= LINEAR fallback =================
 render_linear() {
   print_header
   echo
-  # One numbered list in SUBMISSION order (allJobs.txt order), so step 1 jobs sit
-  # above step 2 above step 3 regardless of status.  Status is shown per row via
-  # the glyph, not used to reorder.  The number printed is exactly what
-  # `--resolve <N>` returns, since both derive from linear_flags()'s order.
-  local i=0 fl st
-  while IFS='|' read -r fl _ _ _ _ st _; do
-    [ -z "$fl" ] && continue
-    i=$((i+1)); printf '  %3d  %s   %s\n' "$i" "$(glyph "$st")" "$fl"
+  # Sample-blocked linear view.  Jobs are numbered and ordered by linear_flags()
+  # (sample-grouped: one contiguous block per sample, experiment-level last), so
+  # the number printed is exactly what `--resolve <N>` returns.  Each sample is a
+  # block -- a bold header, its numbered job lines, a divider -- and blocks are
+  # packed WHOLE into N columns (a block is never split across a column boundary).
+  # N comes from the terminal width (CHECKRUN_LINEAR_COLS caps it, default 2) and
+  # falls back to 1 when narrow.
+
+  # flag -> (status, sample) lookup
+  local -A ST SM
+  local _f _stp _nm _sm _fn _s6 _dp
+  while IFS='|' read -r _f _stp _nm _sm _fn _s6 _dp; do
+    [ -z "$_f" ] && continue
+    ST["$_f"]="$_s6"; SM["$_f"]="$_sm"
   done <<<"$jobrows"
+
+  # Build entries (header + job rows) grouped into blocks, in linear_flags order.
+  local -a EN_TYPE EN_NUM EN_ST EN_FLAG EN_LABEL      # per entry
+  local -a B_START B_LEN B_LABEL                      # per block
+  local nb=-1 ne=0 num=0 prevsamp=$'\001' fl samp
+  while IFS= read -r fl; do
+    [ -z "$fl" ] && continue
+    num=$((num+1)); samp="${SM[$fl]-}"
+    if [ "$samp" != "$prevsamp" ]; then
+      [ "$nb" -ge 0 ] && B_LEN[$nb]=$(( ne - B_START[nb] ))
+      nb=$((nb+1)); B_START[$nb]=$ne
+      if [ -z "$samp" ]; then B_LABEL[$nb]='(experiment-level)'; else B_LABEL[$nb]="$samp"; fi
+      EN_TYPE[$ne]=h; EN_LABEL[$ne]="${B_LABEL[nb]}"; ne=$((ne+1))
+      prevsamp="$samp"
+    fi
+    EN_TYPE[$ne]=j; EN_NUM[$ne]=$num; EN_ST[$ne]="${ST[$fl]-pending}"; EN_FLAG[$ne]="$fl"; ne=$((ne+1))
+  done < <(linear_flags)
+  [ "$nb" -ge 0 ] && B_LEN[$nb]=$(( ne - B_START[nb] ))
+  local nblocks=$((nb+1))
+
+  if [ "$nblocks" -gt 0 ]; then
+    # --- column width: widest job/header entry --------------------------------
+    local NUMW=${#num}; [ "$NUMW" -lt 3 ] && NUMW=3
+    local PFX=$(( 2 + NUMW + 2 + 1 + 3 ))         # "  NNN  " + glyph(1) + "   "
+    local cw=0 e w
+    for ((e=0;e<ne;e++)); do
+      if [ "${EN_TYPE[e]}" = j ]; then w=$(( PFX + ${#EN_FLAG[e]} ))
+      else w=$(( 1 + ${#EN_LABEL[e]} )); fi
+      [ "$w" -gt "$cw" ] && cw=$w
+    done
+
+    # --- how many columns fit -------------------------------------------------
+    local termw; termw="${COLUMNS:-$(tput cols 2>/dev/null || echo 100)}"
+    [ -z "$termw" ] && termw=100
+    local gutter=2 desired="${CHECKRUN_LINEAR_COLS:-2}"
+    [[ $desired =~ ^[0-9]+$ ]] || desired=2   # non-numeric CHECKRUN_LINEAR_COLS -> default (else set -u aborts the arithmetic below)
+    [ "$desired" -gt 4 ] && desired=4; [ "$desired" -lt 1 ] && desired=1
+    local fit=1; [ "$cw" -gt 0 ] && fit=$(( (termw + gutter) / (cw + gutter) ))
+    [ "$fit" -lt 1 ] && fit=1
+    local ncols=$desired
+    [ "$ncols" -gt "$fit" ] && ncols=$fit
+    [ "$ncols" -gt "$nblocks" ] && ncols=$nblocks
+    [ "$ncols" -lt 1 ] && ncols=1
+    local colw=$cw
+    [ "$ncols" -eq 1 ] && [ "$colw" -gt "$termw" ] && colw=$termw
+    [ "$colw" -lt $((PFX+1)) ] && colw=$((PFX+1))
+    local flagw=$(( colw - PFX )); [ "$flagw" -lt 1 ] && flagw=1
+    local labw=$(( colw - 1 ));    [ "$labw"  -lt 1 ] && labw=1
+
+    # --- pack whole blocks into columns, balanced by height (never split) -----
+    local total_h=0 bi
+    for ((bi=0;bi<nblocks;bi++)); do total_h=$(( total_h + B_LEN[bi] + 1 )); done
+    local target=$(( (total_h + ncols - 1) / ncols ))
+    local -a B_COL; local c=0 curh=0 bh
+    for ((bi=0;bi<nblocks;bi++)); do
+      bh=$(( B_LEN[bi] + 1 ))
+      if [ "$curh" -gt 0 ] && [ $(( curh + bh )) -gt "$target" ] && [ "$c" -lt $(( ncols-1 )) ]; then
+        c=$((c+1)); curh=0
+      fi
+      B_COL[$bi]=$c; curh=$(( curh + bh ))
+    done
+    if [ -n "${CHECKRUN_LINEAR_DEBUG:-}" ]; then
+      printf '#geom termw=%d cw=%d fit=%d ncols=%d colw=%d nblocks=%d\n' \
+        "$termw" "$cw" "$fit" "$ncols" "$colw" "$nblocks" >&2
+      for ((bi=0;bi<nblocks;bi++)); do
+        printf '#blk col=%d lines=%d sample=%s\n' "${B_COL[bi]}" "${B_LEN[bi]}" "${B_LABEL[bi]}" >&2
+      done
+    fi
+
+    # --- build each column's visible lines (color-safe: pad by display width) --
+    local DIV; DIV="${C_GREY}$(_repeat "$colw" '─')${C_OFF}"
+    local -a COL_0 COL_1 COL_2 COL_3
+    local buf lab g vw pad
+    for ((c=0;c<ncols;c++)); do
+      buf=""
+      for ((bi=0;bi<nblocks;bi++)); do
+        [ "${B_COL[bi]}" -ne "$c" ] && continue
+        for ((e=B_START[bi]; e<B_START[bi]+B_LEN[bi]; e++)); do
+          if [ "${EN_TYPE[e]}" = h ]; then
+            lab="${EN_LABEL[e]}"; [ "${#lab}" -gt "$labw" ] && lab="${lab:0:$((labw-1))}…"
+            vw=$(_dwidth "$lab"); pad=$(( labw - vw )); [ "$pad" -lt 0 ] && pad=0
+            buf+="$(printf ' %s%s%*s%s' "$C_BOLD" "$lab" "$pad" '' "$C_OFF")"$'\n'
+          else
+            fl="${EN_FLAG[e]}"; [ "${#fl}" -gt "$flagw" ] && fl="${fl:0:$((flagw-1))}…"
+            g="$(glyph "${EN_ST[e]}")"; vw=$(_dwidth "$fl"); pad=$(( flagw - vw )); [ "$pad" -lt 0 ] && pad=0
+            buf+="$(printf '  %*d  %s   %s%*s' "$NUMW" "${EN_NUM[e]}" "$g" "$fl" "$pad" '')"$'\n'
+          fi
+        done
+        buf+="$DIV"$'\n'
+      done
+      case $c in 0) mapfile -t COL_0 <<<"${buf%$'\n'}";; 1) mapfile -t COL_1 <<<"${buf%$'\n'}";;
+                 2) mapfile -t COL_2 <<<"${buf%$'\n'}";; 3) mapfile -t COL_3 <<<"${buf%$'\n'}";; esac
+    done
+
+    # --- zip the columns together, row by row ---------------------------------
+    local maxrows=0 cnt
+    for ((c=0;c<ncols;c++)); do
+      case $c in 0) cnt=${#COL_0[@]};; 1) cnt=${#COL_1[@]};; 2) cnt=${#COL_2[@]};; 3) cnt=${#COL_3[@]};; esac
+      [ "$cnt" -gt "$maxrows" ] && maxrows=$cnt
+    done
+    local gstr; gstr="$(_repeat "$gutter" ' ')"
+    local blank; blank="$(_repeat "$colw" ' ')"
+    local r physical cell
+    for ((r=0;r<maxrows;r++)); do
+      physical=""
+      for ((c=0;c<ncols;c++)); do
+        case $c in 0) cell="${COL_0[r]-}";; 1) cell="${COL_1[r]-}";; 2) cell="${COL_2[r]-}";; 3) cell="${COL_3[r]-}";; esac
+        if [ "$c" -lt $((ncols-1)) ]; then
+          [ -z "$cell" ] && cell="$blank"
+          physical+="$cell$gstr"
+        else
+          physical+="$cell"
+        fi
+      done
+      physical="${physical%"${physical##*[! ]}"}"   # rstrip trailing spaces
+      printf '%s\n' "$physical"
+    done
+  fi
+
   print_legend
   echo
   echo "This run does not flatten to a clean sample x step grid; showing linear view."
-  if [ -z "$NO_HINT" ]; then echo "Type a job number to view its log."; fi
+  if [ -z "$NO_HINT" ]; then echo "Type a job number to view its log; samples are blocked, experiment-level last."; fi
 }
 
 # ================= GRID =================
@@ -728,7 +971,7 @@ render_grid() {
   local -A CELL GLYPH1
   GLYPH1[done]="${C_GREEN}+${C_OFF}";      GLYPH1[error]="${C_RED}X${C_OFF}"
   GLYPH1[orphan]="${C_RED}x${C_OFF}";      GLYPH1[running]="${C_YEL}${C_BOLD}>${C_OFF}"
-  GLYPH1[unknown]="${C_ORANGE}?${C_OFF}";  GLYPH1[pending]="${C_GREY}-${C_OFF}"
+  GLYPH1[unknown]="${C_ORANGE}?${C_OFF}";  GLYPH1[pending]="${C_GREY}${GL_PEND}${C_OFF}"
   local _f _stp _nm _sm _fn _s6 _dp
   while IFS='|' read -r _f _stp _nm _sm _fn _s6 _dp; do
     [ -z "$_f" ] && continue
@@ -779,7 +1022,7 @@ render_grid() {
   # legend, boxed on all four sides. Build a PLAIN copy (for the visible width)
   # and a COLORED copy (glyphs tinted like the grid) of each line.
   local _statusplain="status : + done  X error  x orphaned  > running  - pending  ? unknown  @ multi-job"
-  local _statuscolor="status : ${C_GREEN}+${C_OFF} done  ${C_RED}X${C_OFF} error  ${C_RED}x${C_OFF} orphaned  ${C_YEL}${C_BOLD}>${C_OFF} running  ${C_GREY}-${C_OFF} pending  ${C_ORANGE}?${C_OFF} unknown  ${C_CYAN}@${C_OFF} multi-job"
+  local _statuscolor="status : ${C_GREEN}+${C_OFF} done  ${C_RED}X${C_OFF} error  ${C_RED}x${C_OFF} orphaned  ${C_YEL}${C_BOLD}>${C_OFF} running  ${C_GREY}${GL_PEND}${C_OFF} pending  ${C_ORANGE}?${C_OFF} unknown  ${C_CYAN}@${C_OFF} multi-job"
   local _stepsplain="steps  : "
   for ps in "${PSTEPS[@]}"; do [ "$ps" = "-" ] || _stepsplain="$_stepsplain${ps%%:*}=${ps#*:}  "; done
   for es in "${ESTEPS[@]}"; do [ "$es" = "-" ] || _stepsplain="$_stepsplain${es%%:*}=${es#*:}  "; done
@@ -791,6 +1034,91 @@ render_grid() {
     echo
     echo "Type an address like ${C_BOLD}b2${C_OFF} (row+step) or ${C_BOLD}E3${C_OFF} (experiment step) to view its log."
     echo "'@' cells back multiple jobs; the address lists them."
+  fi
+}
+
+# ================= COLLAPSED GRID =================
+# render the ragged run as one collapsed grid: every sample token (+ an
+# experiment row) is a row, every step a column, cells a row's tier does not run
+# are a light-gray n/a fill (distinct from the em-dash pending glyph). Narrow
+# number-only columns (step names live in the legend) so many steps still fit.
+render_collapsed() {
+  print_header
+  mapfile -t CROWS < <(_collapsed_rows)
+  mapfile -t STEPNUMS < <(echo "$jobrows" | awk -F'|' '$1!=""{print $2}' | sort -un)
+  local ncol=${#STEPNUMS[@]}
+
+  # step-number -> name (for the legend)
+  local -A SNAME; local _f _stp _nm _sm _fn _s6 _dp
+  while IFS='|' read -r _f _stp _nm _sm _fn _s6 _dp; do
+    [ -n "$_stp" ] && SNAME["$_stp"]="$_nm"
+  done <<<"$jobrows"
+
+  # (rowkey|step) -> space-joined status list (rowkey "" == experiment row)
+  local -A CELL
+  while IFS='|' read -r _f _stp _nm _sm _fn _s6 _dp; do
+    [ -z "$_f" ] && continue
+    CELL["$_sm|$_stp"]+="$_s6 "
+  done <<<"$jobrows"
+  local -A GLYPH1
+  GLYPH1[done]="${C_GREEN}+${C_OFF}";      GLYPH1[error]="${C_RED}X${C_OFF}"
+  GLYPH1[orphan]="${C_RED}x${C_OFF}";      GLYPH1[running]="${C_YEL}${C_BOLD}>${C_OFF}"
+  GLYPH1[unknown]="${C_ORANGE}?${C_OFF}";  GLYPH1[pending]="${C_GREY}${GL_PEND}${C_OFF}"
+
+  local COLW=3 pad="  "
+  # label column fit to the terminal (leave room for ' row │' + the step columns)
+  local cols; cols="${COLUMNS:-$(tput cols 2>/dev/null || echo 100)}"
+  local NAMEW=24 need
+  need=$(( ${#pad} + NAMEW + 5 + 1 + ncol*COLW + 1 ))
+  [ "$need" -gt "$cols" ] && { NAMEW=$(( NAMEW - (need - cols) )); [ "$NAMEW" -lt 10 ] && NAMEW=10; }
+
+  # one reusable n/a cell: COLW copies of the shade, tinted gray
+  local nacell="$C_NA" k; for ((k=0;k<COLW;k++)); do nacell+="$NA_CH"; done; nacell+="$C_OFF"
+  local gl=$(( (COLW-1)/2 )) gr=$(( COLW-1-(COLW-1)/2 ))
+
+  # header: step numbers only (names in the legend)
+  printf '\n%s%-*s %3s │' "$pad" "$NAMEW" "sample" "row"
+  local st; for st in "${STEPNUMS[@]}"; do printf '%*s' "$COLW" "$st"; done
+  printf '│\n'
+
+  # data rows, tier-grouped with a divider line between tiers
+  local r=0 prevtier="" row tier rowkey label rl lab lp dw
+  for row in "${CROWS[@]}"; do
+    IFS=$'\037' read -r tier rowkey label <<<"$row"
+    if [ -n "$prevtier" ] && [ "$tier" != "$prevtier" ]; then
+      printf '%s%*s     ' "$pad" "$NAMEW" ''
+      local _c; for ((_c=0;_c<ncol;_c++)); do printf '%s───%s' "$C_GREY" "$C_OFF"; done; echo
+    fi
+    prevtier="$tier"
+    _rowlabel "$r"; rl="$REPLY"
+    lab="$label"; [ "${#lab}" -gt "$NAMEW" ] && lab="${lab:0:$((NAMEW-1))}…"
+    dw=$(_dwidth "$lab"); lp=$((NAMEW - dw)); [ "$lp" -lt 0 ] && lp=0
+    printf '%s%s%*s %s%3s%s │' "$pad" "$lab" "$lp" '' "$C_BOLD" "$rl" "$C_OFF"
+    for st in "${STEPNUMS[@]}"; do
+      local jobs="${CELL[$rowkey|$st]:-}"
+      if [ -z "$jobs" ]; then printf '%s' "$nacell"; continue; fi
+      local -a _js=($jobs); local cnt=${#_js[@]} g col_
+      if [ "$cnt" -eq 1 ]; then g="${GLYPH1[${_js[0]}]}"
+      else case "$jobs" in
+             *error*) col_="$C_RED";; *unknown*) col_="$C_ORANGE";;
+             *running*) col_="$C_YEL";; *pending*) col_="$C_GREY";; *) col_="$C_GREEN";;
+           esac; g="${col_}@${C_OFF}"; fi
+      printf '%*s%b%*s' "$gl" '' "$g" "$gr" ''
+    done
+    printf '│\n'
+    r=$((r+1))
+  done
+
+  # legend: status glyphs incl. the n/a shade + pending em dash, then step names
+  echo
+  printf '%sstatus%s : %s+%s done  %sX%s error  %sx%s orphaned  %s>%s running  %s%s%s pending  %s%s%s n/a  %s@%s multi-job\n' \
+    "$C_BOLD" "$C_OFF" "$C_GREEN" "$C_OFF" "$C_RED" "$C_OFF" "$C_RED" "$C_OFF" "$C_YEL" "$C_OFF" \
+    "$C_GREY" "$GL_PEND" "$C_OFF" "$C_NA" "$NA_CH" "$C_OFF" "$C_CYAN" "$C_OFF"
+  local line="${C_BOLD}steps${C_OFF}  : "; for st in "${STEPNUMS[@]}"; do line+="$st=${SNAME[$st]}  "; done
+  printf '%s\n' "$line"
+  if [ -z "$NO_HINT" ]; then
+    echo
+    echo "Type an address like ${C_BOLD}b2${C_OFF} (row+step) to view its log; rows are grouped individual / group / experiment."
   fi
 }
 
@@ -807,5 +1135,8 @@ if [ -n "$SAMPLES_MODE" ]; then
   exit 0
 fi
 
-if [ -n "$FORCE_LINEAR" ] || [ "$CLEAN" != 1 ]; then render_linear; else render_grid; fi
+if [ -n "$FORCE_LINEAR" ]; then render_linear
+elif [ "$MODE" = grid ]; then render_grid
+elif [ "$MODE" = collapsed ]; then render_collapsed
+else render_linear; fi
 exit 0   # a successful render always exits 0 (never let a trailing command leak a non-zero code)
